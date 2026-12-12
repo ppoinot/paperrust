@@ -68,6 +68,7 @@ RUN cd /ui/dist \
 # ---- runtime ----
 FROM docker.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 \
+    tesseract-ocr tesseract-ocr-fra \
   && rm -rf /var/lib/apt/lists/* \
   && groupadd --system --gid 10001 paperrust \
   && useradd --system --uid 10001 --gid paperrust --home-dir /app --shell /usr/sbin/nologin paperrust

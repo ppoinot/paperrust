@@ -86,7 +86,8 @@ pub fn record(level: &'static str, target: &str, owner_id: Option<i32>, message:
 }
 
 /// Newest first. `level` is `warn` (warn+error) or `info` (info+warn+error).
-/// Events tagged with another owner are dropped. Untagged events stay.
+/// Events tagged with another owner are dropped. Untagged events stay only at
+/// warn and error: info lines carry filenames and paths and are not process-wide.
 pub fn recent(owner_id: i32, level: &str, limit: usize) -> Vec<DiagEvent> {
     let max_rank = if level.eq_ignore_ascii_case("info") { 3 } else { 2 };
     let limit = limit.clamp(1, 100);
@@ -94,7 +95,11 @@ pub fn recent(owner_id: i32, level: &str, limit: usize) -> Vec<DiagEvent> {
     buf.iter()
         .rev()
         .filter(|event| rank(event.level) <= max_rank)
-        .filter(|event| event.owner_id.is_none() || event.owner_id == Some(owner_id))
+        .filter(|event| match event.owner_id {
+            Some(id) => id == owner_id,
+            // Untagged info (upload names, pdfium path, bind address) is not shared.
+            None => rank(event.level) <= 2,
+        })
         .take(limit)
         .map(|event| DiagEvent {
             ts: event.ts.clone(),
@@ -207,6 +212,7 @@ mod tests {
         record("WARN", "paperrust", Some(1), "warn for one");
         record("ERROR", "paperrust", Some(2), "other owner");
         record("ERROR", "paperrust", None, "process start");
+        record("INFO", "paperrust", None, "consume preview for secret-filename.pdf");
         let warn = recent(1, "warn", 20);
         let texts: Vec<_> = warn.iter().map(|e| e.message.as_str()).collect();
         assert!(texts.contains(&"warn for one"));
@@ -215,6 +221,10 @@ mod tests {
         assert!(!texts.iter().any(|t| t.contains("other owner")));
         let info = recent(1, "info", 20);
         assert!(info.iter().any(|e| e.message == "info for one"));
+        assert!(
+            !info.iter().any(|e| e.message.contains("secret-filename")),
+            "untagged info must not leak to every account"
+        );
         clear_for_test();
     }
 }

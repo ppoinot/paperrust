@@ -1,5 +1,4 @@
 import { useEffect, useRef, type Ref } from "react";
-import { commitPdfEdit } from "@/lib/paperless/actions";
 import { bindPdfCraftSave, pdfcraftFrameProps } from "@/lib/paperless/pdfcraft-edit";
 import type { PdfEditSession } from "@/lib/paperless/pdfcraft-edit";
 
@@ -29,7 +28,6 @@ export function PdfCraftHost({ session, pageOrigin, frameRef, onCommitted, onFai
       onCommitted,
       () => iframeRef.current?.contentWindow ?? null,
       onFailed,
-      commitPdfEdit,
     );
   }, [pageOrigin, session.documentId, session.token, onCommitted, onFailed]);
   if (!frame) return null;

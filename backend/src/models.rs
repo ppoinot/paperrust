@@ -12,7 +12,7 @@ where
 }
 
 fn default_tag_color() -> String {
-    "#57534e".into()
+    "#C9A45C".into()
 }
 
 fn default_algo_none() -> String {
@@ -168,12 +168,23 @@ pub struct DocumentDetail {
     #[serde(flatten)]
     pub item: DocumentListItem,
     pub file_data: Option<String>,
-    /// True when downloadable original bytes exist (PDF/PNG/JPEG via `/file`).
+    /// True when downloadable original bytes exist (PDF, PNG, JPEG, or Word via `/file`).
     #[serde(default)]
     pub has_original: bool,
+    /// PDF exported by WordCraft. Preview and OCR read this, not the Word file.
+    #[serde(default)]
+    pub has_rendition: bool,
     pub notes: Vec<DocumentNote>,
     pub custom_values: Vec<CustomValue>,
     pub history: Vec<HistoryItem>,
+    /// `owner` for the account that holds the file, `shared` for an Authentik
+    /// grantee. Mutations stay owner-only.
+    #[serde(default = "default_document_access")]
+    pub access: String,
+}
+
+fn default_document_access() -> String {
+    "owner".into()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -335,6 +346,7 @@ pub struct MonthCount {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TypeCount {
+    pub id: Option<i32>,
     pub name: String,
     pub count: i32,
 }

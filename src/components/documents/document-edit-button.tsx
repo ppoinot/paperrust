@@ -11,6 +11,7 @@ import {
   PDF_SESSION_EXPIRED,
   documentFileEditTarget,
   errorStatus,
+  isM365Connected,
   isPdfEditSessionExpired,
   parsePdfEditSession,
   pdfcraftEditorUrl,
@@ -68,6 +69,13 @@ function EditButtonShell({
       <span className="inline-flex">{button}</span>
     </Tooltip>
   );
+}
+
+function onM365Click() {
+  if (isM365Connected()) {
+    /* Regin M365 session — not ready. */
+    return;
+  }
 }
 
 export function DocumentEditButton({
@@ -129,7 +137,7 @@ export function DocumentEditButton({
     edit.mutate();
   };
 
-  if (target === null || target === "m365") return null;
+  if (target === null) return null;
 
   const label = editing ? PDF_READ_LABEL : PDF_EDIT_LABEL;
 
@@ -147,6 +155,10 @@ export function DocumentEditButton({
         onClick={disabled ? undefined : onWordClick}
       />
     );
+  }
+
+  if (target === "m365") {
+    return <EditButtonShell disabled={disabled} hint={hint} label={PDF_EDIT_LABEL} onClick={onM365Click} />;
   }
 
   return (

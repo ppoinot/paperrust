@@ -1,7 +1,7 @@
 /**
  * PGLite is disabled. Documents live in pgrust via the axum API (:8788).
  * Better Auth's preview dialect still imports getPglite(); it throws if ever
- * called — real SSO is OIDC on the Rust API. Do not re-enable PGLite.
+ * called — real SSO is Authentik on the Rust API. Do not re-enable PGLite.
  */
 
 export type DbSource = "api";

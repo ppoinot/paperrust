@@ -106,13 +106,14 @@ export function SettingsToc({ items }: SettingsTocProps) {
         </ul>
       </nav>
 
-      {/* Desktop: sticky vertical ToC in the empty column left of the cards */}
+      {/* Desktop: sticks under the AppShell header while the page scrolls */}
       <nav
         aria-label="Table des matières"
-        className="sticky top-20 hidden w-44 shrink-0 self-start lg:block xl:w-48"
+        className="sticky top-[4.5rem] z-10 hidden w-44 shrink-0 self-start lg:block xl:w-48"
       >
+        <div className="rounded-xl bg-bg/90 p-3 backdrop-blur-sm">
         <p className="font-display text-sm text-fg">Table des matières</p>
-        <ul className="mt-3 space-y-0.5 border-l border-border">
+        <ul className="mt-3 max-h-[min(70dvh,28rem)] space-y-0.5 overflow-y-auto border-l border-border">
           {items.map((item) => {
             const active = item.id === activeId;
             return (
@@ -137,6 +138,7 @@ export function SettingsToc({ items }: SettingsTocProps) {
             );
           })}
         </ul>
+        </div>
       </nav>
     </>
   );

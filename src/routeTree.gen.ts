@@ -17,6 +17,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as LogsRouteImport } from './routes/logs'
 import { Route as MailRouteImport } from './routes/mail'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as SharedRouteImport } from './routes/shared'
 import { Route as StoragePathsRouteImport } from './routes/storage-paths'
 import { Route as TagsRouteImport } from './routes/tags'
 import { Route as TrashRouteImport } from './routes/trash'
@@ -65,6 +66,11 @@ const MailRoute = MailRouteImport.update({
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SharedRoute = SharedRouteImport.update({
+  id: '/shared',
+  path: '/shared',
   getParentRoute: () => rootRouteImport,
 } as any)
 const StoragePathsRoute = StoragePathsRouteImport.update({
@@ -122,6 +128,7 @@ export interface FileRoutesByFullPath {
   '/logs': typeof LogsRoute
   '/mail': typeof MailRoute
   '/settings': typeof SettingsRoute
+  '/shared': typeof SharedRoute
   '/storage-paths': typeof StoragePathsRoute
   '/tags': typeof TagsRoute
   '/trash': typeof TrashRoute
@@ -140,6 +147,7 @@ export interface FileRoutesByTo {
   '/logs': typeof LogsRoute
   '/mail': typeof MailRoute
   '/settings': typeof SettingsRoute
+  '/shared': typeof SharedRoute
   '/storage-paths': typeof StoragePathsRoute
   '/tags': typeof TagsRoute
   '/trash': typeof TrashRoute
@@ -160,6 +168,7 @@ export interface FileRoutesById {
   '/logs': typeof LogsRoute
   '/mail': typeof MailRoute
   '/settings': typeof SettingsRoute
+  '/shared': typeof SharedRoute
   '/storage-paths': typeof StoragePathsRoute
   '/tags': typeof TagsRoute
   '/trash': typeof TrashRoute
@@ -181,6 +190,7 @@ export interface FileRouteTypes {
     | '/logs'
     | '/mail'
     | '/settings'
+    | '/shared'
     | '/storage-paths'
     | '/tags'
     | '/trash'
@@ -199,6 +209,7 @@ export interface FileRouteTypes {
     | '/logs'
     | '/mail'
     | '/settings'
+    | '/shared'
     | '/storage-paths'
     | '/tags'
     | '/trash'
@@ -218,6 +229,7 @@ export interface FileRouteTypes {
     | '/logs'
     | '/mail'
     | '/settings'
+    | '/shared'
     | '/storage-paths'
     | '/tags'
     | '/trash'
@@ -238,6 +250,7 @@ export interface RootRouteChildren {
   LogsRoute: typeof LogsRoute
   MailRoute: typeof MailRoute
   SettingsRoute: typeof SettingsRoute
+  SharedRoute: typeof SharedRoute
   StoragePathsRoute: typeof StoragePathsRoute
   TagsRoute: typeof TagsRoute
   TrashRoute: typeof TrashRoute
@@ -304,6 +317,13 @@ declare module '@tanstack/react-router' {
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/shared': {
+      id: '/shared'
+      path: '/shared'
+      fullPath: '/shared'
+      preLoaderRoute: typeof SharedRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/storage-paths': {
@@ -391,6 +411,7 @@ const rootRouteChildren: RootRouteChildren = {
   LogsRoute: LogsRoute,
   MailRoute: MailRoute,
   SettingsRoute: SettingsRoute,
+  SharedRoute: SharedRoute,
   StoragePathsRoute: StoragePathsRoute,
   TagsRoute: TagsRoute,
   TrashRoute: TrashRoute,

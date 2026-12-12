@@ -37,7 +37,7 @@ import { useCatalog } from "@/lib/paperless/use-catalog";
 const EMPTY_TYPES: DocumentType[] = [];
 const EMPTY_CORRESPONDENTS: Correspondent[] = [];
 
-/** Typing debounce — brief ~400–800 ms. */
+/** Typing debounce — Empereur brief ~400–800 ms. */
 const DEBOUNCE_TEXT_MS = 600;
 /** Selects / combobox picks — short delay so rapid picks coalesce. */
 const DEBOUNCE_PICK_MS = 120;
@@ -561,7 +561,7 @@ export function DocumentFicheForm({ docId, doc, onSaveStatusChange }: Props) {
             />
           </div>
           <div>
-            <Label>Chemin de stockage</Label>
+            <Label>Dossier</Label>
             <Select value={pathId} onValueChange={setPathId}>
               <SelectTrigger className="mt-1">
                 <SelectValue />
@@ -595,13 +595,9 @@ export function DocumentFicheForm({ docId, doc, onSaveStatusChange }: Props) {
                 );
               })}
               {addingTag ? (
-                <form
-                  className="flex items-center gap-1"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void createAndAttachTag();
-                  }}
-                >
+                // Inside the fiche form. Submitting a nested form reloads the page
+                // with a GET query and does not run createAndAttachTag.
+                <div className="flex items-center gap-1">
                   <Input
                     autoFocus
                     className="h-6 w-36 px-2 text-[11px]"
@@ -611,20 +607,29 @@ export function DocumentFicheForm({ docId, doc, onSaveStatusChange }: Props) {
                     onChange={(e) => setNewTagName(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Escape") {
+                        e.preventDefault();
                         setAddingTag(false);
                         setNewTagName("");
+                        return;
+                      }
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void createAndAttachTag();
                       }
                     }}
                   />
                   <Button
-                    type="submit"
+                    type="button"
                     size="sm"
                     className="h-6 px-2 text-[11px]"
                     disabled={creatingTag || !newTagName.trim()}
+                    onClick={() => {
+                      void createAndAttachTag();
+                    }}
                   >
                     {creatingTag ? <Loader2 className="size-3 animate-spin" /> : "Ajouter"}
                   </Button>
-                </form>
+                </div>
               ) : (
                 <Button
                   type="button"

@@ -57,14 +57,28 @@ pub async fn ensure_seeded(pool: &PgPool) -> anyhow::Result<()> {
     tracing::info!("seeding paperrust catalog and sample documents");
 
     let tags: &[(&str, &str, bool, &str, &str)] = &[
-        ("Inbox", "#9a4a28", true, "", "none"),
-        ("Finance", "#3d5a4c", false, "CHF|facture|total TTC|IBAN", "regex"),
-        ("Santé", "#5b4e6a", false, "cabinet ordonnance TARMED médecin", "any"),
-        ("Logement", "#4a5a6a", false, "loyer bail régie appartement charges", "any"),
-        ("Impôts", "#6a5340", false, "fiscal impôt IFD attestation fiscale", "any"),
-        ("Garantie", "#4a5e3f", false, "garantie série notice SAV", "any"),
-        ("2025", "#57534e", false, "2025", "exact"),
-        ("2026", "#57534e", false, "2026", "exact"),
+        ("Inbox", "#9A4A28", true, "", "none"),
+        ("Finance", "#3D5A4C", false, "CHF|facture|total TTC|IBAN", "regex"),
+        ("Santé", "#5B4E6A", false, "cabinet ordonnance TARMED médecin", "any"),
+        ("Logement", "#4A5A6A", false, "loyer bail régie appartement charges", "any"),
+        ("Impôts", "#6A5340", false, "fiscal impôt IFD attestation fiscale", "any"),
+        ("Garantie", "#4A5E3F", false, "garantie série notice SAV", "any"),
+        ("Travail", "#6B7F8A", false, "salaire bulletin paie contrat CDI", "any"),
+        ("Assurance", "#5A6E7A", false, "assurance police prime sinistre", "any"),
+        ("Famille", "#8B6B7A", false, "famille enfant école", "any"),
+        ("Voyage", "#C47A5A", false, "voyage billet hôtel réservation", "any"),
+        ("Auto", "#B86B4A", false, "véhicule carte grise assurance auto", "any"),
+        ("Énergie", "#C9A45C", false, "électricité gaz kWh facture énergie", "any"),
+        ("Abonnements", "#B8956A", false, "abonnement mensuel forfait", "any"),
+        ("Juridique", "#A67C52", false, "contrat acte notaire avocat", "any"),
+        ("École", "#D4A07A", false, "école scolarité inscription", "any"),
+        ("Urgent", "#9A4A28", false, "", "none"),
+        ("À classer", "#8B7355", false, "", "none"),
+        ("Archivé", "#57534E", false, "", "none"),
+        ("Perso", "#A67A6A", false, "", "none"),
+        ("Pro", "#7A8B6E", false, "", "none"),
+        ("2025", "#9A8260", false, "2025", "exact"),
+        ("2026", "#7A6B4E", false, "2026", "exact"),
     ];
     for (name, color, inbox, match_t, algo) in tags {
         sqlx::query(

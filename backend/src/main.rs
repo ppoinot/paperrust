@@ -4,6 +4,7 @@ mod api_tokens;
 mod diagnostics;
 mod mcp;
 mod mcp_oauth;
+mod oauth_metadata;
 mod jwks;
 mod consume;
 mod limits;
@@ -17,7 +18,9 @@ mod preview;
 mod queries;
 mod paperless_import;
 mod pdf_edit;
+mod pdfcraft_read;
 mod seed;
+mod shares;
 mod stirling_edit;
 mod word_files;
 mod wordcraft;
@@ -138,7 +141,8 @@ async fn main() -> anyhow::Result<()> {
     crate::paperless_import::ensure_schema(&pool).await?;
     crate::stirling_edit::ensure_schema(&pool).await?;
     crate::pdf_edit::ensure_schema(&pool).await?;
-    crate::consume::ensure_word_rendition_schema(&pool).await?;
+    shares::ensure_schema(&pool).await?;
+    pdfcraft_read::ensure_schema(&pool).await?;
     seed::ensure_seeded(&pool).await?;
     let state = AppState {
         pool: pool.clone(),
@@ -205,12 +209,24 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/documents/bulk", post(bulk))
         .route("/api/documents/purge-expired", post(purge_expired_for_user))
         .route("/api/cron/purge-trash", post(cron_purge_trash))
+        .route("/s/{token}", get(share_guest_page).post(share_guest_unlock))
+        .route("/s/{token}/file", get(share_guest_file).head(share_guest_file))
+        .route("/api/shares/inbox", get(share_inbox))
+        .route(
+            "/api/documents/{id}/shares",
+            get(share_list).post(share_create),
+        )
+        .route(
+            "/api/documents/{id}/shares/{share_id}",
+            delete(share_revoke).patch(share_update),
+        )
         .route("/api/documents/{id}", get(document))
         .route("/api/documents/{id}/preview", get(preview))
         .route("/api/documents/{id}/preview/meta", get(preview_meta))
         .route("/api/documents/{id}/file", get(file_original).head(file_original))
         .route("/api/documents/{id}/text", get(document_text))
         .route("/api/documents/{id}/pages/{page}/text", get(document_page_text))
+        .route("/api/documents/{id}/pages/{page}/words", get(document_page_words))
         .route("/api/documents/{id}/meta", post(meta))
         .route("/api/documents/{id}/ocr", post(ocr_rerun))
         .route("/api/documents/{id}/edit/stirling", post(stirling_start))
@@ -631,14 +647,33 @@ async fn search(
     Ok(Json(rows))
 }
 
+/// Owner id stored on the file. The caller is either that owner or an
+/// account grantee; preview and download keep filtering on the stored id.
+async fn readable_storage_owner(
+    state: &AppState,
+    user: &AuthUser,
+    id: i32,
+) -> Result<Option<i32>, AppError> {
+    if auth::document_owned(&state.pool, id, user.id).await? {
+        return Ok(Some(user.id));
+    }
+    Ok(shares::grantee_storage_owner(&state.pool, id, &user.email).await?)
+}
+
 async fn document(
     State(state): State<AppState>,
     user: AuthUser,
     read_token: Option<Extension<auth::ReadTokenScope>>,
     Path(id): Path<i32>,
 ) -> Result<Response, AppError> {
-    match queries::get_document(&state.pool, id, user.id).await? {
+    let Some(owner_id) = readable_storage_owner(&state, &user, id).await? else {
+        return Ok(not_found_json());
+    };
+    match queries::get_document(&state.pool, id, owner_id).await? {
         Some(mut doc) => {
+            if owner_id != user.id {
+                shares::redact_for_grantee(&mut doc);
+            }
             if read_token.is_some() {
                 // Text stays in `content`. Original bytes stay on `/file`.
                 doc.item.thumbnail_svg = None;
@@ -656,6 +691,233 @@ fn not_found_json() -> Response {
         Json(serde_json::json!({"error": "not_found"})),
     )
         .into_response()
+}
+
+fn share_error(err: shares::WriteError) -> Result<Response, AppError> {
+    match err {
+        shares::WriteError::NotFound => Ok(not_found_json()),
+        shares::WriteError::Invalid(message) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": message, "code": "invalid_share"})),
+        )
+            .into_response()),
+        shares::WriteError::Db(err) => Err(err.into()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateShareBody {
+    kind: String,
+    email: Option<String>,
+    label: Option<String>,
+    password: Option<String>,
+    expires_in_days: Option<i32>,
+}
+
+async fn share_list(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i32>,
+) -> Result<Response, AppError> {
+    match shares::list(&state.pool, user.id, id).await? {
+        Some(rows) => Ok(Json(rows).into_response()),
+        None => Ok(not_found_json()),
+    }
+}
+
+async fn share_create(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i32>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(body): Json<CreateShareBody>,
+) -> Result<Response, AppError> {
+    let host = auth::request_host(&headers, Some(peer.ip()));
+    let origin = shares::share_link_origin(&host);
+    let view = shares::create(
+        &state.pool,
+        user.id,
+        &user.email,
+        id,
+        shares::CreateShare {
+            kind: body.kind,
+            email: body.email,
+            label: body.label,
+            password: body.password,
+            expires_in_days: body.expires_in_days,
+        },
+        origin.as_str(),
+    )
+    .await;
+    match view {
+        Ok(view) => {
+            tracing::info!(document_id = id, share_id = view.id, kind = %view.kind, "document share created");
+            Ok(Json(view).into_response())
+        }
+        Err(err) => share_error(err),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateShareBody {
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    clear_password: bool,
+    #[serde(default)]
+    expires_in_days: Option<i32>,
+}
+
+async fn share_update(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((id, share_id)): Path<(i32, i32)>,
+    Json(body): Json<UpdateShareBody>,
+) -> Result<Response, AppError> {
+    let label = match body.label {
+        None => None,
+        Some(value) => match shares::normalize_link_label(&value) {
+            Ok(next) => Some(next),
+            Err(message) => {
+                return Ok((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": message, "code": "invalid_share"})),
+                )
+                    .into_response());
+            }
+        },
+    };
+    let password_set = body
+        .password
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty());
+    if body.clear_password && password_set {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Indiquez un mot de passe ou retirez-le, pas les deux.",
+                "code": "invalid_share"
+            })),
+        )
+            .into_response());
+    }
+    let password = if body.clear_password {
+        shares::PasswordPatch::Clear
+    } else if let Some(value) = body.password {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "Pour retirer le mot de passe, envoyez clearPassword.",
+                    "code": "invalid_share"
+                })),
+            )
+                .into_response());
+        }
+        shares::PasswordPatch::Set(trimmed.to_string())
+    } else {
+        shares::PasswordPatch::Keep
+    };
+    let view = shares::update(
+        &state.pool,
+        user.id,
+        id,
+        share_id,
+        shares::SharePatch {
+            label,
+            password,
+            expires_in_days: body.expires_in_days,
+        },
+    )
+    .await;
+    match view {
+        Ok(view) => Ok(Json(view).into_response()),
+        Err(err) => share_error(err),
+    }
+}
+
+async fn share_revoke(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((id, share_id)): Path<(i32, i32)>,
+) -> Result<Response, AppError> {
+    if !auth::document_owned(&state.pool, id, user.id).await? {
+        return Ok(not_found_json());
+    }
+    if !shares::revoke(&state.pool, user.id, id, share_id).await? {
+        return Ok(not_found_json());
+    }
+    Ok(Json(serde_json::json!({"ok": true})).into_response())
+}
+
+async fn share_inbox(State(state): State<AppState>, user: AuthUser) -> Result<Response, AppError> {
+    Ok(Json(shares::inbox(&state.pool, &user.email).await?).into_response())
+}
+
+#[derive(Deserialize)]
+struct ShareFileQuery {
+    dl: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ShareUnlockForm {
+    password: Option<String>,
+}
+
+fn share_secret() -> Option<String> {
+    auth::session_secret().filter(|s| s.len() >= auth::MIN_SESSION_SECRET_LEN)
+}
+
+async fn share_guest_page(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    Ok(shares::guest_page(&state.pool, &token, &headers, share_secret().as_deref()).await?)
+}
+
+async fn share_guest_unlock(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    axum::Form(form): axum::Form<ShareUnlockForm>,
+) -> Result<Response, AppError> {
+    let secure = auth::cookie_secure(&headers, Some(peer.ip()));
+    let ip = client_ip(&headers, Some(peer.ip()));
+    Ok(shares::guest_unlock(
+        &state.pool,
+        &token,
+        form.password.as_deref().unwrap_or(""),
+        &headers,
+        secure,
+        share_secret().as_deref(),
+        &ip,
+    )
+    .await?)
+}
+
+async fn share_guest_file(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    Query(q): Query<ShareFileQuery>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let download = q.dl.as_deref().is_some_and(|v| v == "1" || v == "true");
+    Ok(shares::guest_file(
+        &state.pool,
+        &token,
+        &headers,
+        share_secret().as_deref(),
+        download,
+    )
+    .await?)
 }
 
 fn jpeg_response(bytes: Vec<u8>) -> Response {
@@ -681,7 +943,10 @@ async fn preview_meta(
     user: AuthUser,
     Path(id): Path<i32>,
 ) -> Result<Response, AppError> {
-    Ok(preview_meta_inner(&state, id, user.id).await?)
+    let Some(owner_id) = readable_storage_owner(&state, &user, id).await? else {
+        return Ok(not_found_json());
+    };
+    Ok(preview_meta_inner(&state, id, owner_id).await?)
 }
 
 async fn preview(
@@ -690,10 +955,13 @@ async fn preview(
     Path(id): Path<i32>,
     Query(q): Query<PreviewQuery>,
 ) -> Result<Response, AppError> {
+    let Some(owner_id) = readable_storage_owner(&state, &user, id).await? else {
+        return Ok(not_found_json());
+    };
     if let Some(page) = q.page {
-        Ok(preview_page_inner(&state, id, page, user.id).await?)
+        Ok(preview_page_inner(&state, id, page, owner_id).await?)
     } else {
-        Ok(preview_meta_inner(&state, id, user.id).await?)
+        Ok(preview_meta_inner(&state, id, owner_id).await?)
     }
 }
 
@@ -826,7 +1094,10 @@ async fn file_original(
     req: Request,
 ) -> Result<Response, AppError> {
     use axum::http::header::{self, HeaderValue};
-    let Some(meta) = crate::preview::load_original_meta(&state.pool, id, user.id).await? else {
+    let Some(owner_id) = readable_storage_owner(&state, &user, id).await? else {
+        return Ok(not_found_json());
+    };
+    let Some(meta) = crate::preview::load_original_meta(&state.pool, id, owner_id).await? else {
         return Ok(not_found_json());
     };
     let (_doc_id, mime_stored, original_filename, _pages, has_bytes, byte_length) = meta;
@@ -855,7 +1126,7 @@ async fn file_original(
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private"));
         return Ok(res);
     }
-    let Some(doc) = crate::preview::load_original(&state.pool, id, user.id).await? else {
+    let Some(doc) = crate::preview::load_original(&state.pool, id, owner_id).await? else {
         return Ok(not_found_json());
     };
     let Some(bytes) = doc.bytes else {
@@ -1874,7 +2145,10 @@ async fn document_text(
     Path(id): Path<i32>,
     Query(q): Query<TextWindowQuery>,
 ) -> Result<Response, AppError> {
-    let Some(doc) = queries::get_document(&state.pool, id, user.id).await? else {
+    let Some(owner_id) = readable_storage_owner(&state, &user, id).await? else {
+        return Ok(not_found_json());
+    };
+    let Some(doc) = queries::get_document(&state.pool, id, owner_id).await? else {
         return Ok(not_found_json());
     };
     Ok(Json(text_window_body(
@@ -1895,10 +2169,13 @@ async fn document_page_text(
     if page < 1 || page > crate::preview::MAX_PAGES {
         return Ok(not_found_json());
     }
-    let Some(doc) = queries::get_document(&state.pool, id, user.id).await? else {
+    let Some(owner_id) = readable_storage_owner(&state, &user, id).await? else {
         return Ok(not_found_json());
     };
-    if let Some(orig) = crate::preview::load_original(&state.pool, id, user.id).await? {
+    let Some(doc) = queries::get_document(&state.pool, id, owner_id).await? else {
+        return Ok(not_found_json());
+    };
+    if let Some(orig) = crate::preview::load_original(&state.pool, id, owner_id).await? {
         if let Some(bytes) = orig.bytes.clone() {
             if crate::preview::is_pdf(&orig.mime_type, &bytes) {
                 let mime = orig.mime_type.clone();
@@ -1950,6 +2227,22 @@ async fn document_page_text(
 struct DiagQuery {
     level: Option<String>,
     limit: Option<i32>,
+}
+
+async fn document_page_words(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((id, page)): Path<(i32, i32)>,
+) -> Result<Response, AppError> {
+    if page < 1 || page > crate::preview::MAX_PAGES {
+        return Ok(not_found_json());
+    }
+    // Owner only. A shared reader keeps the ordinary text layer.
+    if !auth::document_owned(&state.pool, id, user.id).await? {
+        return Ok(not_found_json());
+    }
+    let words = pdfcraft_read::load_page_words(&state.pool, id, page).await?;
+    Ok(Json(serde_json::json!({"words": words})).into_response())
 }
 
 async fn diagnostics_log(

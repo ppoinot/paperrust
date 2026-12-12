@@ -1,6 +1,6 @@
-//! Streamable HTTP MCP.
+//! Streamable HTTP MCP for Grok bots.
 //!
-//! The connector authenticates with `PAPERRUST_MCP_BEARER`. The process then uses
+//! Grok authenticates with `PAPERRUST_MCP_BEARER`. The process then uses
 //! `PAPERRUST_MCP_API_TOKEN` (a `pr_…` from Réglages) and enforces that
 //! token's scopes. The bearer is never a `pr_…`, and the `pr_…` is never
 //! read from the caller.
@@ -20,7 +20,9 @@ use crate::api_tokens::{
     SCOPE_DOCUMENTS_READ,
 };
 use crate::auth::{self, AuthUser};
-use crate::models::{CustomValuePatch, DocumentDetail, DocumentFilter, DocumentListItem, MetaUpdate};
+use crate::models::{
+    CustomValuePatch, DocumentDetail, DocumentFilter, DocumentListItem, MetaUpdate, StoragePath,
+};
 use crate::queries::{self, TextWindow};
 use crate::{rate_limit_ok, AppState, MetaWrite};
 
@@ -98,13 +100,17 @@ fn accept_ok(headers: &HeaderMap) -> bool {
 }
 
 pub async fn mcp_http(State(state): State<AppState>, req: Request) -> Response {
+    let peer = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip());
     let (parts, body) = req.into_parts();
     let bearer = env_secret("PAPERRUST_MCP_BEARER");
     let token = env_secret("PAPERRUST_MCP_API_TOKEN");
     let presented = presented_bearer(&parts.headers);
     match gate(presented.as_deref(), bearer.as_deref(), token.as_deref()) {
         Gate::NotConfigured => return StatusCode::NOT_FOUND.into_response(),
-        Gate::Unauthorized => return crate::mcp_oauth::unauthorized_challenge(),
+        Gate::Unauthorized => return unauthorized_with_metadata(&parts.headers, peer),
         Gate::Authorized => {}
     }
     let Some(token) = token else {
@@ -149,6 +155,18 @@ pub async fn mcp_http(State(state): State<AppState>, req: Request) -> Response {
         }
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
     }
+}
+
+/// 401 for a missing or wrong connector bearer, with the RFC 9728 pointer
+/// so an OAuth client can discover `/oauth/authorize` on its own.
+fn unauthorized_with_metadata(headers: &HeaderMap, peer: Option<std::net::IpAddr>) -> Response {
+    let mut res = auth::unauthorized();
+    let origin = crate::oauth_metadata::public_origin(headers, peer);
+    res.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        crate::oauth_metadata::www_authenticate(&origin),
+    );
+    res
 }
 
 async fn load_principal(state: &AppState, token: &str) -> Result<TokenPrincipal, Response> {
@@ -295,8 +313,19 @@ fn tool_names_for(scopes: &[String]) -> Vec<&'static str> {
     if allows(SCOPE_DOCUMENTS_READ) {
         names.extend(["search_documents", "get_document", "get_page_text", "get_file"]);
     }
+    if allows(SCOPE_DOCUMENTS_READ) || allows(SCOPE_DOCUMENTS_META) {
+        names.push("list_folders");
+    }
     if allows(SCOPE_DOCUMENTS_META) {
-        names.push("set_labels");
+        names.extend([
+            "set_labels",
+            "upsert_folder",
+            "delete_folder",
+            "list_shares",
+            "create_share",
+            "update_share",
+            "revoke_share",
+        ]);
     }
     if allows(SCOPE_DIAGNOSTICS_READ) {
         names.extend(["consumption_journal", "diagnostics"]);
@@ -314,7 +343,8 @@ fn tool_allowed(name: &str, scopes: &[String]) -> bool {
 fn tool_budget(name: &str) -> (&'static str, u32) {
     match name {
         "upload_file" => ("botingest", api_tokens::META_RATE_MAX),
-        "set_labels" => ("botmeta", api_tokens::META_RATE_MAX),
+        "set_labels" | "upsert_folder" | "delete_folder" | "list_shares" | "create_share"
+        | "update_share" | "revoke_share" => ("botmeta", api_tokens::META_RATE_MAX),
         "consumption_journal" | "diagnostics" => ("botdiag", api_tokens::DIAG_RATE_MAX),
         _ => ("botread", api_tokens::READ_RATE_MAX),
     }
@@ -349,7 +379,7 @@ fn tool_defs(scopes: &[String]) -> Vec<Value> {
         ),
         (
             "get_page_text",
-            "Texte d'une page PDF (1 = première). Pas le fichier. Une page hors limite est une erreur courte.",
+            "Texte d'une page PDF, ou du PDF exporté d'un document Word (1 = première). Pas le fichier. Une page hors limite est une erreur courte.",
             &[("id", "integer"), ("page", "integer"), ("offset", "integer"), ("maxChars", "integer")][..],
             &["id", "page"][..],
         ),
@@ -361,7 +391,7 @@ fn tool_defs(scopes: &[String]) -> Vec<Value> {
         ),
         (
             "upload_file",
-            "Enregistre un PDF, PNG ou JPEG. data est le fichier en base64. Le texte OCR est lancé comme pour un import. max 8 Mio.",
+            "Enregistre un PDF, PNG, JPEG ou document Word. data est le fichier en base64. Pour un document Word, l'aperçu et l'OCR suivent l'ouverture dans l'éditeur. max 8 Mio.",
             &[
                 ("filename", "string"),
                 ("data", "string"),
@@ -373,7 +403,7 @@ fn tool_defs(scopes: &[String]) -> Vec<Value> {
         ),
         (
             "set_labels",
-            "Modifie titre, correspondant, type, étiquettes, date, chemin et champs. N'écrit pas le texte OCR et ne supprime pas le document. createMissing crée un tag, un correspondant ou un type manquant.",
+            "Modifie titre, correspondant, type, étiquettes, date, dossier et champs. storagePath est le nom d'un dossier déjà créé. N'écrit pas le texte OCR et ne supprime pas le document. createMissing crée un tag, un correspondant ou un type manquant, pas un dossier.",
             &[
                 ("id", "integer"),
                 ("title", "string"),
@@ -386,6 +416,68 @@ fn tool_defs(scopes: &[String]) -> Vec<Value> {
                 ("createMissing", "boolean"),
             ][..],
             &["id"][..],
+        ),
+        (
+            "list_folders",
+            "Liste les dossiers du propriétaire. path est un modèle ({created_year}, {correspondent}, {title}), pas un répertoire disque.",
+            &[][..],
+            &[][..],
+        ),
+        (
+            "upsert_folder",
+            "Crée ou met à jour un dossier. name est unique pour le propriétaire. path est le modèle, défaut {created_year}/{correspondent}/{title}. matchingAlgorithm : none, any, all, exact, regex, fuzzy, auto. Sans id, un nom déjà présent est mis à jour.",
+            &[
+                ("id", "integer"),
+                ("name", "string"),
+                ("path", "string"),
+                ("match", "string"),
+                ("matchingAlgorithm", "string"),
+            ][..],
+            &["name"][..],
+        ),
+        (
+            "delete_folder",
+            "Supprime le dossier id. Les documents classés dedans n'ont plus de dossier. Ne supprime pas les documents.",
+            &[("id", "integer")][..],
+            &["id"][..],
+        ),
+        (
+            "list_shares",
+            "Partages d'un document. Pas l'URL secrète : elle n'existe qu'à la création. hasPassword, expiresAt, revokedAt, tokenPrefix.",
+            &[("documentId", "integer")][..],
+            &["documentId"][..],
+        ),
+        (
+            "create_share",
+            "Crée un partage. kind=link : URL publique renvoyée une seule fois (label, password, expiresInDays 0..365, défaut 30). kind=user : e-mail Authentik (expiresInDays, défaut aucune). Ne renvoie jamais le mot de passe.",
+            &[
+                ("documentId", "integer"),
+                ("kind", "string"),
+                ("email", "string"),
+                ("label", "string"),
+                ("password", "string"),
+                ("expiresInDays", "integer"),
+            ][..],
+            &["documentId", "kind"][..],
+        ),
+        (
+            "update_share",
+            "Modifie un partage actif sans changer l'URL. Lien : label (vide pour effacer), password, clearPassword, expiresInDays (0 = aucune). Compte : expiresInDays seulement. Champs absents inchangés.",
+            &[
+                ("documentId", "integer"),
+                ("shareId", "integer"),
+                ("label", "string"),
+                ("password", "string"),
+                ("clearPassword", "boolean"),
+                ("expiresInDays", "integer"),
+            ][..],
+            &["documentId", "shareId"][..],
+        ),
+        (
+            "revoke_share",
+            "Supprime l'accès du partage. Le lien ou le compte ne peut plus ouvrir le document. Le document reste dans l'archive.",
+            &[("documentId", "integer"), ("shareId", "integer")][..],
+            &["documentId", "shareId"][..],
         ),
         (
             "consumption_journal",
@@ -442,6 +534,13 @@ async fn call_tool(
         "get_file" => get_file_tool(state, user, &map).await,
         "upload_file" => upload_file_tool(state, user, &map).await,
         "set_labels" => set_labels(state, user, &map).await,
+        "list_folders" => list_folders(state, user).await,
+        "upsert_folder" => upsert_folder(state, user, &map).await,
+        "delete_folder" => delete_folder(state, user, &map).await,
+        "list_shares" => list_shares(state, user, &map).await,
+        "create_share" => create_share(state, user, &map).await,
+        "update_share" => update_share(state, user, &map).await,
+        "revoke_share" => revoke_share(state, user, &map).await,
         "consumption_journal" => journal(state, user, &map).await,
         "diagnostics" => diagnostics_tool(user, &map),
         _ => Err(json!({"error":"unknown_tool"})),
@@ -477,6 +576,7 @@ fn compact_meta(doc: &DocumentDetail) -> Value {
         "createdDate": doc.item.created_date,
         "pageCount": doc.item.page_count,
         "hasOriginal": doc.has_original,
+        "hasRendition": doc.has_rendition,
         "mimeType": doc.item.mime_type,
     })
 }
@@ -759,12 +859,23 @@ async fn get_page_text_tool(
         .await
         .map_err(|_| json!({"error":"request_failed"}))?
     {
-        if let Some(bytes) = orig.bytes.clone() {
-            if crate::preview::is_pdf(&orig.mime_type, &bytes) {
-                let mime = orig.mime_type.clone();
+        if let Some(bytes) = orig.bytes {
+            let name = orig.original_filename.clone().unwrap_or_default();
+            let word = crate::word_files::is_word_mime(&orig.mime_type)
+                || crate::word_files::classify(&bytes, &name).is_some();
+            let pdf_bytes = if word {
+                crate::preview::load_rendition_pdf(&state.pool, id, user.id)
+                    .await
+                    .map_err(|_| json!({"error":"request_failed"}))?
+            } else if crate::preview::is_pdf(&orig.mime_type, &bytes) {
+                Some(bytes)
+            } else {
+                None
+            };
+            if let Some(bytes) = pdf_bytes {
                 match crate::limits::run_heavy_blocking(
                     std::time::Duration::from_secs(20),
-                    move || crate::preview::page_text(&bytes, &mime, page),
+                    move || crate::preview::page_text(&bytes, "application/pdf", page),
                 )
                 .await
                 {
@@ -887,6 +998,383 @@ async fn id_after_unique(
             .map_err(|_| json!({"error":"request_failed"}))?
             .ok_or_else(|| json!({"error":"request_failed"})),
         Err(_) => Err(json!({"error":"request_failed"})),
+    }
+}
+
+const FOLDER_PATH_DEFAULT: &str = "{created_year}/{correspondent}/{title}";
+const FOLDER_ALGORITHMS: &[&str] = &["none", "any", "all", "exact", "regex", "fuzzy", "auto"];
+
+#[derive(Debug)]
+struct FolderDraft {
+    name: String,
+    path: Option<String>,
+    match_text: Option<String>,
+    algorithm: Option<String>,
+}
+
+fn folder_label(value: &str, max_chars: usize) -> Option<String> {
+    let value = value.trim();
+    let too_long = value.chars().count() > max_chars;
+    let control = value.chars().any(char::is_control);
+    if value.is_empty() || too_long || control {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn folder_match(value: &str) -> Result<String, Value> {
+    let value = value.trim();
+    if value.chars().count() > 500 || value.chars().any(char::is_control) {
+        Err(json!({"error":"invalid_params","field":"match"}))
+    } else {
+        Ok(value.to_string())
+    }
+}
+
+fn parse_folder_upsert(map: &Map<String, Value>) -> Result<(Option<i32>, FolderDraft), Value> {
+    let id = match map.get("id") {
+        None => None,
+        Some(Value::Number(n)) => {
+            let id = n.as_i64().and_then(|n| i32::try_from(n).ok()).filter(|id| *id > 0);
+            Some(id.ok_or_else(|| json!({"error":"invalid_params","field":"id"}))?)
+        }
+        Some(_) => return Err(json!({"error":"invalid_params","field":"id"})),
+    };
+    let Some(Value::String(name)) = map.get("name") else {
+        return Err(json!({"error":"invalid_params","field":"name"}));
+    };
+    let Some(name) = folder_label(name, 80) else {
+        return Err(json!({"error":"invalid_params","field":"name"}));
+    };
+    let path = match map.get("path") {
+        None => None,
+        Some(Value::String(path)) => {
+            let path = folder_label(path, 240).ok_or_else(|| json!({"error":"invalid_params","field":"path"}))?;
+            Some(path)
+        }
+        Some(_) => return Err(json!({"error":"invalid_params","field":"path"})),
+    };
+    let match_text = match map.get("match") {
+        None => None,
+        Some(Value::String(value)) => Some(folder_match(value)?),
+        Some(Value::Null) => Some(String::new()),
+        Some(_) => return Err(json!({"error":"invalid_params","field":"match"})),
+    };
+    let algorithm = match map.get("matchingAlgorithm") {
+        None => None,
+        Some(Value::String(value)) => {
+            let value = value.trim();
+            if !FOLDER_ALGORITHMS.contains(&value) {
+                return Err(json!({"error":"invalid_params","field":"matchingAlgorithm"}));
+            }
+            Some(value.to_string())
+        }
+        Some(_) => return Err(json!({"error":"invalid_params","field":"matchingAlgorithm"})),
+    };
+    Ok((id, FolderDraft { name, path, match_text, algorithm }))
+}
+
+fn folder_json(row: &StoragePath) -> Value {
+    json!({
+        "id": row.id,
+        "name": row.name,
+        "path": row.path,
+        "match": row.match_text,
+        "matchingAlgorithm": row.matching_algorithm,
+    })
+}
+
+async fn list_folders(state: &AppState, user: &AuthUser) -> Result<Value, Value> {
+    let rows = queries::list_paths(&state.pool, user.id)
+        .await
+        .map_err(|_| json!({"error":"request_failed"}))?;
+    let items: Vec<Value> = rows.iter().map(folder_json).collect();
+    let text = shrink_to_fit(items, |items, truncated| {
+        json!({"folders": items, "truncated": truncated})
+    });
+    serde_json::from_str(&text).map_err(|_| json!({"error":"encode"}))
+}
+
+async fn save_folder(
+    state: &AppState,
+    user: &AuthUser,
+    id: i32,
+    draft: &FolderDraft,
+    current: &StoragePath,
+) -> Result<StoragePath, Value> {
+    if let Some(other) = queries::find_path_by_name_ci(&state.pool, &draft.name, user.id)
+        .await
+        .map_err(|_| json!({"error":"request_failed"}))?
+    {
+        if other.id != id {
+            return Err(json!({"error":"name_taken","name":draft.name}));
+        }
+    }
+    let path = draft.path.clone().unwrap_or_else(|| current.path.clone());
+    let match_text = draft.match_text.clone().unwrap_or_else(|| current.match_text.clone());
+    let algorithm = draft.algorithm.clone().unwrap_or_else(|| current.matching_algorithm.clone());
+    queries::update_path(&state.pool, user.id, id, &draft.name, &path, &match_text, &algorithm)
+        .await
+        .map_err(|_| json!({"error":"request_failed"}))?
+        .ok_or_else(|| json!({"error":"not_found"}))
+}
+
+async fn upsert_folder(
+    state: &AppState,
+    user: &AuthUser,
+    map: &Map<String, Value>,
+) -> Result<Value, Value> {
+    let (id, draft) = parse_folder_upsert(map)?;
+    let row = if let Some(id) = id {
+        let current = queries::get_path(&state.pool, id, user.id)
+            .await
+            .map_err(|_| json!({"error":"request_failed"}))?
+            .ok_or_else(|| json!({"error":"not_found"}))?;
+        save_folder(state, user, id, &draft, &current).await?
+    } else if let Some(existing) = queries::find_path_by_name_ci(&state.pool, &draft.name, user.id)
+        .await
+        .map_err(|_| json!({"error":"request_failed"}))?
+    {
+        save_folder(state, user, existing.id, &draft, &existing).await?
+    } else {
+        let path = draft.path.clone().unwrap_or_else(|| FOLDER_PATH_DEFAULT.to_string());
+        let match_text = draft.match_text.clone().unwrap_or_default();
+        let algorithm = draft.algorithm.clone().unwrap_or_else(|| "none".to_string());
+        match queries::insert_path(&state.pool, user.id, &draft.name, &path, &match_text, &algorithm).await {
+            Ok(row) => row,
+            Err(err) if is_unique_violation(&err) => {
+                let existing = queries::find_path_by_name_ci(&state.pool, &draft.name, user.id)
+                    .await
+                    .map_err(|_| json!({"error":"request_failed"}))?
+                    .ok_or_else(|| json!({"error":"request_failed"}))?;
+                save_folder(state, user, existing.id, &draft, &existing).await?
+            }
+            Err(_) => {
+                tracing::error!("mcp upsert_folder failed");
+                return Err(json!({"error":"request_failed"}));
+            }
+        }
+    };
+    Ok(folder_json(&row))
+}
+
+async fn delete_folder(
+    state: &AppState,
+    user: &AuthUser,
+    map: &Map<String, Value>,
+) -> Result<Value, Value> {
+    let id = arg_i32(map, "id").filter(|id| *id > 0).ok_or_else(|| json!({"error":"invalid_params","field":"id"}))?;
+    let removed = queries::delete_path(&state.pool, user.id, id).await.map_err(|_| {
+        tracing::error!("mcp delete_folder failed");
+        json!({"error":"request_failed"})
+    })?;
+    if removed == 0 {
+        return Err(json!({"error":"not_found"}));
+    }
+    Ok(json!({"ok": true, "id": id}))
+}
+
+fn share_tool_err(err: crate::shares::WriteError) -> Value {
+    match err {
+        crate::shares::WriteError::NotFound => json!({"error":"not_found"}),
+        crate::shares::WriteError::Invalid(message) => {
+            json!({"error":"invalid_share","message": message})
+        }
+        crate::shares::WriteError::Db(_) => {
+            tracing::error!("mcp share failed");
+            json!({"error":"request_failed"})
+        }
+    }
+}
+
+fn arg_bool(map: &Map<String, Value>, key: &str) -> Result<Option<bool>, Value> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(json!({"error":"invalid_params","field": key})),
+    }
+}
+
+fn arg_string(map: &Map<String, Value>, key: &str) -> Result<Option<String>, Value> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(json!({"error":"invalid_params","field": key})),
+    }
+}
+
+fn positive_id(map: &Map<String, Value>, key: &str) -> Result<i32, Value> {
+    arg_i32(map, key)
+        .filter(|id| *id > 0)
+        .ok_or_else(|| json!({"error":"invalid_params","field": key}))
+}
+
+fn parse_create_share(map: &Map<String, Value>) -> Result<(i32, crate::shares::CreateShare), Value> {
+    let document_id = positive_id(map, "documentId")?;
+    let kind = arg_string(map, "kind")?
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| json!({"error":"invalid_params","field":"kind"}))?;
+    if kind != "link" && kind != "user" {
+        return Err(json!({"error":"invalid_params","field":"kind"}));
+    }
+    let email = arg_string(map, "email")?;
+    let label = arg_string(map, "label")?;
+    let password = arg_string(map, "password")?;
+    let expires_in_days = match map.get("expiresInDays") {
+        None => None,
+        Some(_) => Some(
+            arg_i32(map, "expiresInDays")
+                .ok_or_else(|| json!({"error":"invalid_params","field":"expiresInDays"}))?,
+        ),
+    };
+    let email_blank = email.as_deref().is_none_or(|value| value.trim().is_empty());
+    let label_set = label.as_deref().is_some_and(|value| !value.trim().is_empty());
+    let password_set = password.as_deref().is_some_and(|value| !value.trim().is_empty());
+    if kind == "user" {
+        if label_set || password_set {
+            return Err(json!({"error":"invalid_params","field":"kind"}));
+        }
+        if email_blank {
+            return Err(json!({"error":"invalid_params","field":"email"}));
+        }
+    } else if !email_blank {
+        return Err(json!({"error":"invalid_params","field":"email"}));
+    }
+    Ok((
+        document_id,
+        crate::shares::CreateShare {
+            kind,
+            email,
+            label,
+            password,
+            expires_in_days,
+        },
+    ))
+}
+
+fn parse_share_patch(map: &Map<String, Value>) -> Result<(i32, i32, crate::shares::SharePatch), Value> {
+    let document_id = positive_id(map, "documentId")?;
+    let share_id = positive_id(map, "shareId")?;
+    let label = match arg_string(map, "label")? {
+        None => None,
+        Some(value) => match crate::shares::normalize_link_label(&value) {
+            Ok(next) => Some(next),
+            Err(_) => return Err(json!({"error":"invalid_params","field":"label"})),
+        },
+    };
+    let clear_password = arg_bool(map, "clearPassword")?.unwrap_or(false);
+    let password = arg_string(map, "password")?;
+    let password_set = password.as_deref().is_some_and(|value| !value.trim().is_empty());
+    if clear_password && password_set {
+        return Err(json!({"error":"invalid_params","field":"password"}));
+    }
+    let password = if clear_password {
+        crate::shares::PasswordPatch::Clear
+    } else if let Some(value) = password {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Err(json!({"error":"invalid_params","field":"password"}));
+        }
+        crate::shares::PasswordPatch::Set(trimmed.to_string())
+    } else {
+        crate::shares::PasswordPatch::Keep
+    };
+    let expires_in_days = match map.get("expiresInDays") {
+        None => None,
+        Some(_) => Some(
+            arg_i32(map, "expiresInDays")
+                .ok_or_else(|| json!({"error":"invalid_params","field":"expiresInDays"}))?,
+        ),
+    };
+    let patch = crate::shares::SharePatch {
+        label,
+        password,
+        expires_in_days,
+    };
+    if patch.is_empty() {
+        return Err(json!({"error":"invalid_params","message":"Rien à modifier."}));
+    }
+    Ok((document_id, share_id, patch))
+}
+
+async fn list_shares(
+    state: &AppState,
+    user: &AuthUser,
+    map: &Map<String, Value>,
+) -> Result<Value, Value> {
+    let document_id = positive_id(map, "documentId")?;
+    match crate::shares::list(&state.pool, user.id, document_id).await {
+        Ok(Some(rows)) => {
+            let mut shares = Vec::with_capacity(rows.len());
+            for row in rows {
+                let value = serde_json::to_value(row).map_err(|_| json!({"error":"encode"}))?;
+                if value.get("url").and_then(|item| item.as_str()).is_some() {
+                    return Err(json!({"error":"request_failed"}));
+                }
+                shares.push(value);
+            }
+            Ok(json!({"shares": shares}))
+        }
+        Ok(None) => Err(json!({"error":"not_found"})),
+        Err(_) => {
+            tracing::error!("mcp list_shares failed");
+            Err(json!({"error":"request_failed"}))
+        }
+    }
+}
+
+async fn create_share(
+    state: &AppState,
+    user: &AuthUser,
+    map: &Map<String, Value>,
+) -> Result<Value, Value> {
+    let (document_id, input) = parse_create_share(map)?;
+    let origin = crate::shares::share_link_origin("unlisted.invalid");
+    match crate::shares::create(&state.pool, user.id, &user.email, document_id, input, origin.as_str()).await {
+        Ok(view) => serde_json::to_value(view).map_err(|_| json!({"error":"encode"})),
+        Err(err) => Err(share_tool_err(err)),
+    }
+}
+
+async fn update_share(
+    state: &AppState,
+    user: &AuthUser,
+    map: &Map<String, Value>,
+) -> Result<Value, Value> {
+    let (document_id, share_id, patch) = parse_share_patch(map)?;
+    match crate::shares::update(&state.pool, user.id, document_id, share_id, patch).await {
+        Ok(view) => {
+            if view.url.is_some() {
+                return Err(json!({"error":"request_failed"}));
+            }
+            serde_json::to_value(view).map_err(|_| json!({"error":"encode"}))
+        }
+        Err(err) => Err(share_tool_err(err)),
+    }
+}
+
+async fn revoke_share(
+    state: &AppState,
+    user: &AuthUser,
+    map: &Map<String, Value>,
+) -> Result<Value, Value> {
+    let document_id = positive_id(map, "documentId")?;
+    let share_id = positive_id(map, "shareId")?;
+    if !auth::document_owned(&state.pool, document_id, user.id)
+        .await
+        .map_err(|_| json!({"error":"request_failed"}))?
+    {
+        return Err(json!({"error":"not_found"}));
+    }
+    match crate::shares::revoke(&state.pool, user.id, document_id, share_id).await {
+        Ok(true) => Ok(json!({"ok": true, "shareId": share_id, "documentId": document_id})),
+        Ok(false) => Err(json!({"error":"not_found"})),
+        Err(_) => {
+            tracing::error!("mcp revoke_share failed");
+            Err(json!({"error":"request_failed"}))
+        }
     }
 }
 
@@ -1137,11 +1625,27 @@ mod tests {
         assert!(read.contains(&"search_documents"));
         assert!(read.contains(&"get_page_text"));
         assert!(read.contains(&"get_file"));
+        assert!(read.contains(&"list_folders"));
+        assert!(!read.contains(&"upsert_folder"));
+        assert!(!read.contains(&"delete_folder"));
         assert!(!read.contains(&"set_labels"));
         assert!(!read.contains(&"diagnostics"));
         let meta = tool_names_for(&[SCOPE_DOCUMENTS_META.into()]);
         assert!(meta.contains(&"set_labels"));
+        assert!(meta.contains(&"list_folders"));
+        assert!(meta.contains(&"upsert_folder"));
+        assert!(meta.contains(&"delete_folder"));
+        assert!(meta.contains(&"list_shares"));
+        assert!(meta.contains(&"create_share"));
+        assert!(meta.contains(&"update_share"));
+        assert!(meta.contains(&"revoke_share"));
         assert!(!meta.contains(&"search_documents"));
+        assert!(!read.contains(&"list_shares"));
+        assert!(!read.contains(&"create_share"));
+        assert!(!read.contains(&"update_share"));
+        assert!(!read.contains(&"revoke_share"));
+        let both = tool_names_for(&[SCOPE_DOCUMENTS_READ.into(), SCOPE_DOCUMENTS_META.into()]);
+        assert_eq!(both.iter().filter(|name| **name == "list_folders").count(), 1);
         let diag = tool_names_for(&[SCOPE_DIAGNOSTICS_READ.into()]);
         assert!(diag.contains(&"diagnostics"));
         assert!(diag.contains(&"consumption_journal"));
@@ -1151,6 +1655,89 @@ mod tests {
         assert!(ingest.contains(&"upload_file"));
         assert!(!ingest.contains(&"get_file"));
         assert!(!read.contains(&"upload_file"));
+        assert!(!ingest.contains(&"list_folders"));
+        assert!(!diag.contains(&"delete_folder"));
+    }
+
+    #[test]
+    fn folder_upsert_rejects_a_bad_name_or_algorithm() {
+        let missing = parse_folder_upsert(&Map::new());
+        assert_eq!(missing.unwrap_err()["error"], "invalid_params");
+        let mut map = Map::new();
+        map.insert("name".into(), json!("  Impôts  "));
+        map.insert("matchingAlgorithm".into(), json!("guess"));
+        assert_eq!(parse_folder_upsert(&map).unwrap_err()["field"], "matchingAlgorithm");
+        map.insert("matchingAlgorithm".into(), json!("none"));
+        map.insert("path".into(), json!(""));
+        assert_eq!(parse_folder_upsert(&map).unwrap_err()["field"], "path");
+        map.insert("path".into(), json!("Impôts/{created_year}/{title}"));
+        let (id, draft) = parse_folder_upsert(&map).unwrap();
+        assert!(id.is_none());
+        assert_eq!(draft.name, "Impôts");
+        assert_eq!(draft.path.as_deref(), Some("Impôts/{created_year}/{title}"));
+        assert_eq!(draft.algorithm.as_deref(), Some("none"));
+        assert!(draft.match_text.is_none());
+    }
+
+    #[test]
+    fn folder_tools_call_them_dossiers() {
+        let defs = tool_defs(&[SCOPE_DOCUMENTS_META.into()]);
+        let upsert = defs.iter().find(|tool| tool["name"] == "upsert_folder").unwrap();
+        let description = upsert["description"].as_str().unwrap();
+        assert!(description.contains("dossier"));
+        assert!(description.contains("{created_year}"));
+        let labels = defs.iter().find(|tool| tool["name"] == "set_labels").unwrap();
+        let labels = labels["description"].as_str().unwrap();
+        assert!(labels.contains("dossier"));
+        assert!(!labels.contains("chemin"));
+        let create = defs.iter().find(|tool| tool["name"] == "create_share").unwrap();
+        let create = create["description"].as_str().unwrap();
+        assert!(create.contains("une seule fois"));
+        assert!(create.contains("mot de passe"));
+        let list = defs.iter().find(|tool| tool["name"] == "list_shares").unwrap();
+        assert!(list["description"].as_str().unwrap().contains("Pas l'URL"));
+        let update = defs.iter().find(|tool| tool["name"] == "update_share").unwrap();
+        assert!(update["description"].as_str().unwrap().contains("sans changer l'URL"));
+    }
+
+    #[test]
+    fn share_args_reject_a_mixed_or_empty_edit() {
+        let mut map = Map::new();
+        map.insert("documentId".into(), json!(4));
+        map.insert("kind".into(), json!("link"));
+        map.insert("email".into(), json!("ada@example.com"));
+        assert_eq!(parse_create_share(&map).unwrap_err()["field"], "email");
+        map.remove("email");
+        map.insert("password".into(), json!("phrase-secrete"));
+        let (id, input) = parse_create_share(&map).unwrap();
+        assert_eq!(id, 4);
+        assert_eq!(input.kind, "link");
+        assert_eq!(input.password.as_deref(), Some("phrase-secrete"));
+
+        map.insert("kind".into(), json!("user"));
+        assert_eq!(parse_create_share(&map).unwrap_err()["field"], "kind");
+        map.remove("password");
+        map.insert("email".into(), json!(" Ada@Example.com "));
+        let (_, input) = parse_create_share(&map).unwrap();
+        assert_eq!(input.email.as_deref(), Some(" Ada@Example.com "));
+
+        let mut edit = Map::new();
+        edit.insert("documentId".into(), json!(4));
+        edit.insert("shareId".into(), json!(9));
+        assert_eq!(parse_share_patch(&edit).unwrap_err()["error"], "invalid_params");
+        edit.insert("clearPassword".into(), json!(true));
+        edit.insert("password".into(), json!("autre-secret"));
+        assert_eq!(parse_share_patch(&edit).unwrap_err()["field"], "password");
+        edit.remove("password");
+        edit.insert("label".into(), json!("  "));
+        edit.insert("expiresInDays".into(), json!(0));
+        let (document_id, share_id, patch) = parse_share_patch(&edit).unwrap();
+        assert_eq!((document_id, share_id), (4, 9));
+        assert_eq!(patch.label, Some(None));
+        assert_eq!(patch.password, crate::shares::PasswordPatch::Clear);
+        assert_eq!(patch.expires_in_days, Some(0));
+        edit.insert("label".into(), json!("a".repeat(81)));
+        assert_eq!(parse_share_patch(&edit).unwrap_err()["field"], "label");
     }
 
     fn sample_item(content: &str) -> DocumentListItem {
@@ -1202,6 +1789,7 @@ mod tests {
             item: sample_item(&long),
             file_data: Some("raw-bytes".into()),
             has_original: true,
+            has_rendition: false,
             notes: vec![DocumentNote { id: 1, body: "note-secret".into(), created_at: "t".into() }],
             custom_values: vec![CustomValue {
                 field_id: 3,
@@ -1210,6 +1798,7 @@ mod tests {
                 value: Some("12".into()),
             }],
             history: vec![HistoryItem { id: 1, action: "updated".into(), detail: None, created_at: "t".into() }],
+            access: "owner".into(),
         };
         let view = document_view(&doc, 0, 10);
         let encoded = view.to_string();

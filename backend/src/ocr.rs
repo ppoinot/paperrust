@@ -121,7 +121,7 @@ Réponds UNIQUEMENT en JSON avec ce schéma :
 }}
 paid : booléen true si le document indique un paiement déjà effectué (payé, acquitté, soldé), false ou null sinon.
 licensePlate : plaque / immatriculation / immat si visible (ex. VD 123456, GE 123.456, F-AB-123-CD).
-Si une immatriculation est visible, le document se classe sous le chemin de stockage Véhicule/{{year}} (year = année du document, sinon année courante).
+Si une immatriculation est visible, le document se classe dans le dossier Véhicule/{{year}} (year = année du document, sinon année courante).
 INTERDICTION : inventer un nouveau tag. Choisis uniquement parmi les libellés listés ci-dessus (plus l'année YYYY si visible).
 Ne invente pas de données personnelles réelles. Si illisible, content court et title = nom de fichier."#
     )
@@ -219,11 +219,22 @@ fn json_bool(parsed: &serde_json::Value, key: &str) -> Option<bool> {
     v.as_i64().map(|n| n != 0)
 }
 
+/// Slice from the first `{` through the last `}`.
+/// `None` when the input is empty, has no object, or has `}` before `{`.
+/// Both braces are ASCII, so a successful `get` cannot panic.
+fn json_object_slice(raw: &str) -> Option<&str> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    if end < start {
+        return None;
+    }
+    raw.get(start..=end)
+}
+
 pub(crate) fn parse_result(raw: &str, filename: &str, provider: &str) -> OcrResult {
-    let start = raw.find('{').unwrap_or(0);
-    let end = raw.rfind('}').unwrap_or(raw.len().saturating_sub(1));
-    let parsed: serde_json::Value =
-        serde_json::from_str(&raw[start..=end]).unwrap_or(serde_json::json!({}));
+    let parsed = json_object_slice(raw)
+        .and_then(|slice| serde_json::from_str::<serde_json::Value>(slice).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
     let title_fallback = filename
         .rsplit_once('.')
         .map(|(s, _)| s)
@@ -330,7 +341,7 @@ fn merge_ocr(parts: Vec<OcrResult>, filename: &str, provider: &str) -> OcrResult
 
 fn env_api_key(provider: &str) -> Option<String> {
     // Prefer canonical names; accept PAPERRUST_* aliases.
-    // never map unknown / kimi / mistral onto XAI env keys.
+    // SYN-72: never map unknown / kimi / mistral onto XAI env keys.
     let names: &[&str] = match provider {
         "openai" => &["OPENAI_API_KEY", "PAPERRUST_OPENAI_API_KEY"],
         "anthropic" => &["ANTHROPIC_API_KEY", "PAPERRUST_ANTHROPIC_API_KEY"],
@@ -398,20 +409,6 @@ pub(crate) fn resolve_xai_model(env_val: Option<&str>) -> String {
 
 fn xai_model() -> String {
     resolve_xai_model(std::env::var("PAPERRUST_XAI_MODEL").ok().as_deref())
-}
-
-/// Public xAI chat URL, or `PAPERRUST_XAI_BASE_URL` when that override is set.
-/// The default is the vendor's public API. There is no embedded key and no
-/// private host. A private override is refused by the same checks as self-hosted OCR.
-pub(crate) fn resolve_xai_chat_url(env_val: Option<&str>) -> Result<String, String> {
-    let trimmed = env_val.map(str::trim).filter(|s| !s.is_empty());
-    match trimmed {
-        None => Ok("https://api.x.ai/v1/chat/completions".to_string()),
-        Some(base) => {
-            let safe = crate::ocr_ssrf::validate_selfhosted_ocr_base_url(base)?;
-            Ok(openai_compatible_chat_url(&safe))
-        }
-    }
 }
 
 /// grok-4.5 / grok-4.6 accept `reasoning_effort`; grok-4.20-* 400s if it is set.
@@ -575,6 +572,39 @@ pub(crate) fn summarize_provider_error_body(raw: &str) -> String {
     parts.join(" — ")
 }
 
+enum ProviderBodyFail {
+    TooLarge,
+    Read(reqwest::Error),
+}
+
+async fn take_provider_bytes(res: reqwest::Response) -> Result<Vec<u8>, ProviderBodyFail> {
+    match crate::limits::read_capped_body(res, crate::limits::REMOTE_JSON_BODY_LIMIT_BYTES).await {
+        Ok(bytes) => Ok(bytes),
+        Err(crate::limits::CappedBodyError::TooLarge) => Err(ProviderBodyFail::TooLarge),
+        Err(crate::limits::CappedBodyError::Read(err)) => Err(ProviderBodyFail::Read(err)),
+    }
+}
+
+/// Cap the provider body (Content-Length or chunked) before JSON parse.
+/// Too-large responses are not logged.
+async fn decode_provider_json(
+    res: reqwest::Response,
+    provider: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let status = res.status();
+    let success = status.is_success();
+    match take_provider_bytes(res).await {
+        Ok(bytes) if !success => {
+            let body = String::from_utf8_lossy(&bytes);
+            Err(provider_http_error(provider, status, &body))
+        }
+        Err(ProviderBodyFail::TooLarge) => Err(anyhow::anyhow!("réponse OCR trop volumineuse")),
+        Err(ProviderBodyFail::Read(_)) if !success => Err(provider_http_error(provider, status, "")),
+        Err(ProviderBodyFail::Read(err)) => Err(anyhow::Error::from(err)),
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+    }
+}
+
 fn strip_inline_media(s: &str) -> String {
     let lower = s.to_ascii_lowercase();
     let mut out = String::with_capacity(s.len().min(256));
@@ -601,8 +631,8 @@ fn strip_inline_media(s: &str) -> String {
 }
 
 fn provider_http_error(provider: &str, status: reqwest::StatusCode, body: &str) -> anyhow::Error {
-    // Body is already drained by the caller (`res.text()`). Log only the three
-    // redacted fields — never Authorization, keys, or image/base64.
+    // Caller already drained and capped the body. Log only the three
+    // redacted fields — never the raw body, Authorization, keys, or image/base64.
     let fields = parse_provider_error_fields(body);
     tracing::warn!(
         provider = %provider,
@@ -620,8 +650,8 @@ fn provider_http_error(provider: &str, status: reqwest::StatusCode, body: &str) 
     }
 }
 
-/// scrub key-like fragments before logging error strings.
-pub(crate) fn redact_for_log(s: &str) -> String {
+/// SYN-55: scrub key-like fragments before logging error strings.
+pub fn redact_for_log(s: &str) -> String {
     fn is_secret_byte(c: u8) -> bool {
         c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')
     }
@@ -727,6 +757,154 @@ async fn call_llm_chunk(
             .json(&body)
             .send()
             .await?;
+        let v = decode_provider_json(res, "anthropic").await?;
+        v["content"]
+            .as_array()
+            .and_then(|a| {
+                a.iter()
+                    .find(|c| c["type"] == "text")
+                    .and_then(|c| c["text"].as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default()
+    } else {
+        let (endpoint, model) = if provider == "selfhosted" {
+            let base = base_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("URL de base Auto-hébergé manquante"))?;
+            let endpoint = openai_compatible_chat_url(base);
+            let model = std::env::var("PAPERRUST_SELFHOSTED_MODEL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "llava".into());
+            (endpoint, model)
+        } else if provider == "openai" {
+            (
+                "https://api.openai.com/v1/chat/completions".into(),
+                "gpt-4.1-mini".into(),
+            )
+        } else if provider == "xai" {
+            ("https://api.x.ai/v1/chat/completions".into(), xai_model())
+        } else {
+            // SYN-72: refuse kimi/mistral/unknown — never fall through to x.ai.
+            anyhow::bail!("unsupported_ocr_provider");
+        };
+        let body = if provider == "xai" {
+            xai_vision_chat_body(&model, &system, &user_text, pages)
+        } else {
+            openai_compat_vision_chat_body(&model, &system, &user_text, pages)
+        };
+        let mut req = client
+            .post(&endpoint)
+            .header("content-type", "application/json")
+            .json(&body);
+        if !api_key.trim().is_empty() {
+            req = req.bearer_auth(api_key);
+        }
+        let res = req.send().await?;
+        // Drain a capped body. Log only redacted code/type/error (SYN-55/54).
+        let v = decode_provider_json(res, provider).await?;
+        v["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+    Ok(parse_result(&raw, filename, provider))
+}
+
+fn openai_compatible_chat_url(base: &str) -> String {
+    let b = base.trim().trim_end_matches('/');
+    if b.ends_with("/chat/completions") {
+        b.to_string()
+    } else if b.ends_with("/v1") {
+        format!("{b}/chat/completions")
+    } else {
+        format!("{b}/v1/chat/completions")
+    }
+}
+
+const CLASSIFY_TEXT_CAP: usize = 12_000;
+
+/// The document text sent with a fiche request. Longer scans are cut on a
+/// character boundary so the model still sees the start of the document.
+pub(crate) fn cap_document_text(text: &str) -> &str {
+    if text.len() <= CLASSIFY_TEXT_CAP {
+        return text;
+    }
+    let mut end = CLASSIFY_TEXT_CAP;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn classify_user_message(filename: &str, text: &str) -> String {
+    format!(
+        "Nom de fichier : {filename}\nLe texte du document est déjà extrait ci-dessous. Ne le réécris pas : le champ content peut rester vide.\nPropose le titre, le correspondant, le montant et les étiquettes.\nTags : choisis UNIQUEMENT parmi les libellés du message système (plus l'année YYYY si visible).\n---\n{}",
+        cap_document_text(text)
+    )
+}
+
+/// Text-only Chat Completions body. No page image. `response_format` stays off:
+/// xAI rejects it on some models, and the system prompt already asks for JSON.
+pub(crate) fn xai_text_chat_body(model: &str, system: &str, user_text: &str) -> serde_json::Value {
+    let mut body = serde_json::Map::new();
+    body.insert("model".into(), serde_json::json!(model));
+    body.insert("max_tokens".into(), serde_json::json!(CHAT_MAX_TOKENS));
+    if let Some(effort) = xai_reasoning_effort(model) {
+        body.insert("reasoning_effort".into(), serde_json::json!(effort));
+    }
+    body.insert(
+        "messages".into(),
+        serde_json::json!([
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_text}
+        ]),
+    );
+    serde_json::Value::Object(body)
+}
+
+/// OpenAI and self-hosted text body. JSON mode is safe here because there is no image.
+pub(crate) fn openai_text_chat_body(model: &str, system: &str, user_text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "model": model,
+        "temperature": 0.1,
+        "max_tokens": CHAT_MAX_TOKENS,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_text}
+        ]
+    })
+}
+
+async fn call_llm_classify(
+    client: &reqwest::Client,
+    provider: &str,
+    api_key: &str,
+    filename: &str,
+    text: &str,
+    base_url: Option<&str>,
+    owner_tags: &[String],
+) -> anyhow::Result<OcrResult> {
+    let system = system_prompt(owner_tags);
+    let user_text = classify_user_message(filename, text);
+    let raw = if provider == "anthropic" {
+        let body = serde_json::json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": CHAT_MAX_TOKENS,
+            "system": system,
+            "messages": [{ "role": "user", "content": user_text }]
+        });
+        let res = client
+            .post("https://api.anthropic.com/v1/messages")
+            .header("content-type", "application/json")
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .send()
+            .await?;
         if !res.status().is_success() {
             let status = res.status();
             let body = res.text().await.unwrap_or_default();
@@ -760,19 +938,14 @@ async fn call_llm_chunk(
                 "gpt-4.1-mini".into(),
             )
         } else if provider == "xai" {
-            let endpoint = resolve_xai_chat_url(
-                std::env::var("PAPERRUST_XAI_BASE_URL").ok().as_deref(),
-            )
-            .map_err(|e| anyhow::anyhow!(e))?;
-            (endpoint, xai_model())
+            ("https://api.x.ai/v1/chat/completions".into(), xai_model())
         } else {
-            // refuse kimi/mistral/unknown — never fall through to x.ai.
             anyhow::bail!("unsupported_ocr_provider");
         };
         let body = if provider == "xai" {
-            xai_vision_chat_body(&model, &system, &user_text, pages)
+            xai_text_chat_body(&model, &system, &user_text)
         } else {
-            openai_compat_vision_chat_body(&model, &system, &user_text, pages)
+            openai_text_chat_body(&model, &system, &user_text)
         };
         let mut req = client
             .post(&endpoint)
@@ -784,7 +957,6 @@ async fn call_llm_chunk(
         let res = req.send().await?;
         if !res.status().is_success() {
             let status = res.status();
-            // Drain body for connection reuse. Log only redacted code/type/error.
             let body = res.text().await.unwrap_or_default();
             return Err(provider_http_error(provider, status, &body));
         }
@@ -797,15 +969,51 @@ async fn call_llm_chunk(
     Ok(parse_result(&raw, filename, provider))
 }
 
-fn openai_compatible_chat_url(base: &str) -> String {
-    let b = base.trim().trim_end_matches('/');
-    if b.ends_with("/chat/completions") {
-        b.to_string()
-    } else if b.ends_with("/v1") {
-        format!("{b}/chat/completions")
-    } else {
-        format!("{b}/v1/chat/completions")
+/// Propose the fiche from text that was already read. Sends no page image.
+/// The caller keeps the extracted text: this result's `content` is only the model's copy.
+pub async fn run_llm_classify_text(
+    provider: &str,
+    api_key: &str,
+    filename: &str,
+    text: &str,
+    base_url: Option<&str>,
+    owner_tags: &[String],
+    owner_id: i32,
+) -> anyhow::Result<OcrResult> {
+    if crate::llm_keys::normalize_consume_provider(provider).is_none() {
+        anyhow::bail!("unsupported_ocr_provider");
     }
+    if text.trim().is_empty() {
+        anyhow::bail!("Aucun texte à classer.");
+    }
+    let (client, safe_base) = if provider == "selfhosted" {
+        let raw = base_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("URL de base Auto-hébergé manquante (Réglages → OCR).")
+            })?;
+        let ep = crate::ocr_ssrf::validate_selfhosted_ocr_endpoint(raw)
+            .map_err(|m| anyhow::anyhow!("{m}"))?;
+        let client = crate::ocr_ssrf::ocr_http_client_pinned(&ep.resolve_host, &ep.addrs)?;
+        (client, Some(ep.url))
+    } else {
+        (crate::ocr_ssrf::ocr_http_client()?, None)
+    };
+    tracing::info!(owner_id, filename, provider, chars = text.chars().count(), "ocr classify text");
+    let mut parsed = call_llm_classify(
+        &client,
+        provider,
+        api_key,
+        filename,
+        text,
+        safe_base.as_deref(),
+        owner_tags,
+    )
+    .await?;
+    let allow = owner_tag_allowlist(owner_tags.iter().map(String::as_str));
+    parsed.tags = filter_llm_tags(&parsed.tags, &allow);
+    Ok(parsed)
 }
 
 /// Send JPEG page bytes to the vision model. Never pass SVG or PDF bytes.
@@ -819,6 +1027,7 @@ pub async fn run_llm_ocr(
     jpeg_pages: &[Vec<u8>],
     base_url: Option<&str>,
     owner_tags: &[String],
+    owner_id: i32,
 ) -> anyhow::Result<OcrResult> {
     if crate::llm_keys::normalize_consume_provider(provider).is_none() {
         anyhow::bail!("unsupported_ocr_provider");
@@ -826,7 +1035,7 @@ pub async fn run_llm_ocr(
     if jpeg_pages.is_empty() {
         anyhow::bail!("Aucune page JPEG pour l'OCR.");
     }
-    // DNS TOCTOU: re-validate at call time and pin SocketAddrs on the client
+    // SYN-64 + DNS TOCTOU: re-validate at call time and pin SocketAddrs on the client
     // so reqwest cannot re-resolve to a private IP after validation.
     let (client, safe_base) = if provider == "selfhosted" {
         let raw = base_url
@@ -848,9 +1057,13 @@ pub async fn run_llm_ocr(
     for (i, chunk) in jpeg_pages.chunks(PAGE_CHUNK).enumerate() {
         let page_from = i * PAGE_CHUNK + 1;
         tracing::info!(
-            "ocr {} pages {page_from}–{} / {total} for {filename}",
+            owner_id,
+            filename,
             provider,
-            page_from + chunk.len() - 1
+            page_from,
+            page_to = page_from + chunk.len() - 1,
+            total,
+            "ocr chunk"
         );
         match call_llm_chunk(
             &client,
@@ -942,6 +1155,32 @@ mod redact_tests {
     }
 
     #[test]
+    fn classify_bodies_carry_text_and_no_page_image() {
+        let system = "fiche";
+        let user = "Bonjour";
+        let xai = super::xai_text_chat_body("grok-4.5", system, user);
+        let xai_raw = xai.to_string();
+        assert!(!xai_raw.contains("image_url"), "{xai_raw}");
+        assert!(!xai_raw.contains("data:image"), "{xai_raw}");
+        assert!(xai.get("response_format").is_none(), "{xai}");
+        assert_eq!(xai["messages"][1]["content"], "Bonjour");
+
+        let openai = super::openai_text_chat_body("gpt-4.1-mini", system, user);
+        let openai_raw = openai.to_string();
+        assert!(!openai_raw.contains("image_url"), "{openai_raw}");
+        assert_eq!(openai["response_format"]["type"], "json_object");
+    }
+
+    #[test]
+    fn classify_text_is_capped_on_a_character_boundary() {
+        let long = format!("{}é", "a".repeat(super::CLASSIFY_TEXT_CAP));
+        let capped = super::cap_document_text(&long);
+        assert!(capped.len() <= super::CLASSIFY_TEXT_CAP);
+        assert!(capped.is_char_boundary(capped.len()));
+        assert!(!capped.ends_with('é'));
+    }
+
+    #[test]
     fn summarize_ignores_non_json() {
         let f = super::parse_provider_error_fields("<html>nope</html>");
         assert_eq!(f, super::ProviderErrorFields::default());
@@ -967,24 +1206,6 @@ mod xai_request_tests {
         assert_eq!(resolve_xai_model(Some("")), "grok-4.5");
         assert_eq!(resolve_xai_model(Some("   ")), "grok-4.5");
         assert_eq!(resolve_xai_model(Some(" grok-4.6 ")), "grok-4.6");
-    }
-
-    #[test]
-    fn chat_url_defaults_to_public_xai_and_refuses_private_override() {
-        assert_eq!(
-            resolve_xai_chat_url(None).unwrap(),
-            "https://api.x.ai/v1/chat/completions"
-        );
-        assert_eq!(
-            resolve_xai_chat_url(Some("  ")).unwrap(),
-            "https://api.x.ai/v1/chat/completions"
-        );
-        assert_eq!(
-            openai_compatible_chat_url("https://llm.example/v1"),
-            "https://llm.example/v1/chat/completions"
-        );
-        assert!(resolve_xai_chat_url(Some("https://10.0.0.5/v1")).is_err());
-        assert!(resolve_xai_chat_url(Some("http://llm.example/v1")).is_err());
     }
 
     #[test]
@@ -1128,6 +1349,15 @@ mod owner_tag_tests {
             "old fixed allowlist must be gone: {p}"
         );
         assert!(p.contains("INTERDICTION"));
+    }
+
+    #[test]
+    fn parse_result_does_not_panic_without_a_json_object() {
+        for raw in ["", "}", "{", "}{", "no braces", "prefix } then {"] {
+            let parsed = parse_result(raw, "scan.pdf", "xai");
+            assert_eq!(parsed.title, "scan", "{raw:?}");
+            assert!(parsed.content.is_empty(), "{raw:?}");
+        }
     }
 
     #[test]

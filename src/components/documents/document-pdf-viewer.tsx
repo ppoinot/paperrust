@@ -8,11 +8,12 @@ import type {
 import workerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { useEffect, useRef, useState } from "react";
 import { bindTextLayerSelection } from "@/components/documents/pdf-text-layer-selection";
+import { fetchPageWords, mountWordLayer } from "@/components/documents/pdf-word-layer";
 
 GlobalWorkerOptions.workerSrc = workerSrc;
 
 /**
- * Hard cap for SPA PDF.js page renders (front).
+ * Hard cap for SPA PDF.js page renders (SYN-49 front).
  * Align with backend `preview::MAX_PAGES` (raster / OCR). That backend limit does
  * **not** apply to `/api/documents/:id/file` + pdf.js — the client must enforce.
  */
@@ -144,7 +145,7 @@ type LivePage = {
  * PDF Aperçu with a real PDF.js text layer so mouse select + copy works
  * on embedded PDF text (not OCR coordinates / JPEG pixels).
  *
- * capped page count, load/render timeouts, destroy on unmount,
+ * SYN-49: capped page count, load/render timeouts, destroy on unmount,
  * live-page budget, MediaBox megapixel clamp, disableAutoFetch.
  */
 export function DocumentPdfViewer({
@@ -265,10 +266,10 @@ export function DocumentPdfViewer({
         canvas.style.height = `${viewport.height}px`;
         canvas.className = "pdf-page-canvas block max-w-full";
         shell.appendChild(canvas);
+        shell.style.position = "relative";
 
         const textLayerDiv = document.createElement("div");
         textLayerDiv.className = "textLayer";
-        shell.appendChild(textLayerDiv);
 
         // Count against the live budget as soon as the canvas exists so a
         // failed raster cannot leak an untracked backing store.
@@ -279,10 +280,16 @@ export function DocumentPdfViewer({
           textLayerDiv,
           height: viewport.height,
         });
+        const wordsPromise = fetchPageWords(docId, pageNum, fileRevision, signal).catch((err: unknown) => {
+          if (!signal.aborted && !isAbortLike(err)) {
+            console.warn("[pdf] word boxes unavailable", pageNum);
+          }
+          return [];
+        });
 
         const transform = dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined;
         const renderTask = page.render({
-          canvasContext: ctx,
+          canvas,
           viewport,
           transform,
         });
@@ -300,6 +307,23 @@ export function DocumentPdfViewer({
         }
         if (signal.aborted) return;
 
+        const storedWords = await wordsPromise;
+        if (signal.aborted) return;
+        if (storedWords.length > 0) {
+          const overlay = document.createElement("div");
+          overlay.className = "pdf-word-layer";
+          shell.appendChild(overlay);
+          const livePage = live.get(pageNum);
+          if (livePage) {
+            livePage.textLayerDiv = overlay;
+            livePage.unbind = mountWordLayer(overlay, storedWords);
+          }
+          shell.dataset.live = "1";
+          committed = true;
+          return;
+        }
+
+        shell.appendChild(textLayerDiv);
         const textContent = await withTimeout(
           page.getTextContent({
             includeMarkedContent: true,
@@ -375,7 +399,6 @@ export function DocumentPdfViewer({
               ? `/api/documents/${docId}/file?v=${fileRevision}`
               : `/api/documents/${docId}/file`,
           withCredentials: true,
-          isEvalSupported: false,
           // pdf.js: disableAutoFetch only stops unbounded range prefetch
           // when streaming is also off.
           disableStream: true,
@@ -396,7 +419,7 @@ export function DocumentPdfViewer({
           },
         );
         if (signal.aborted) {
-          await doc.destroy();
+          await loadingTask.destroy();
           return;
         }
         pdf = doc;
@@ -427,7 +450,7 @@ export function DocumentPdfViewer({
           if (signal.aborted) break;
           const pageEl = document.createElement("div");
           pageEl.className =
-            "pdf-page mx-auto w-full max-w-full rounded-lg bg-white shadow-[var(--shadow-border)]";
+            "pdf-page relative mx-auto w-full max-w-full rounded-lg bg-white shadow-[var(--shadow-border)]";
           pageEl.style.width = `${viewport.width}px`;
           pageEl.style.height = `${viewport.height}px`;
           pageEl.dataset.page = String(pageNum);
@@ -480,7 +503,7 @@ export function DocumentPdfViewer({
         }
         loadingTask = null;
         try {
-          await pdf?.destroy();
+          await pdf?.cleanup();
         } catch {
           /* ignore */
         }
@@ -513,7 +536,7 @@ export function DocumentPdfViewer({
           /* ignore */
         }
         try {
-          await doc?.destroy();
+          await doc?.cleanup();
         } catch {
           /* ignore */
         }

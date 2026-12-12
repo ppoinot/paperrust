@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Menu } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { CommandPalette } from "./command-palette";
+import { LightSidebar } from "./light-sidebar";
 import { SidebarNav } from "./sidebar";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
@@ -16,9 +17,8 @@ export function AppShell({ children, title, actions }: { children: ReactNode; ti
 
   return (
     <div className="flex min-h-dvh bg-bg text-fg">
-      <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 bg-sidebar md:block">
-        <SidebarNav catalog={catalog.data} inbox={inbox} />
-      </aside>
+      {/* Same resizable / collapsible rail as Accueil (width + collapse in localStorage). */}
+      <LightSidebar inbox={inbox} />
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent side="left" className="p-0">
           <SidebarNav catalog={catalog.data} inbox={inbox} onNavigate={() => setOpen(false)} />
@@ -45,7 +45,8 @@ export function AppShell({ children, title, actions }: { children: ReactNode; ti
           <CommandPalette />
           {actions}
         </header>
-        <main className="mx-auto w-full min-w-0 max-w-[1400px] flex-1 overflow-x-hidden px-4 py-5 md:px-6 md:py-6">{children}</main>
+        {/* overflow-x-clip (not hidden): keeps sticky ToC working while clipping horizontal bleed */}
+        <main className="w-full min-w-0 flex-1 overflow-x-clip px-4 py-5 md:px-6 md:py-6 lg:px-8">{children}</main>
       </div>
     </div>
   );

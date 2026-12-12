@@ -56,12 +56,24 @@ test("non-.sql entries are dropped (readdir also yields the auth/ directory)", (
   assert.deepEqual(pendingMigrations(["auth", "README.md"], []), []);
 });
 
-test("the auth schema ships outside the globbed directory", () => {
+test("repo migrations are applied from migrations/ and the auth schema stays outside that glob", () => {
   const migrationsDir = join(projectRoot(), "migrations");
-  const pending = pendingMigrations(readdirSync(migrationsDir), []).map((m) => m.name);
-  assert.ok(pending.includes("0002_paperrust.sql"));
-  assert.ok(!pending.includes("0001_auth.sql"));
-  assert.ok(readdirSync(join(migrationsDir, "auth")).includes("0001_auth.sql"));
+  const names = pendingMigrations(readdirSync(migrationsDir), []).map((entry) => entry.name);
+  assert.deepEqual(names, [
+    "0002_paperrust.sql",
+    "0003_preview.sql",
+    "0004_users_owner.sql",
+    "0005_user_llm_keys.sql",
+    "0006_search_trgm.sql",
+    "0007_api_tokens.sql",
+    "0008_document_trash.sql",
+    "0009_trash_retention.sql",
+    "0010_document_shares.sql",
+    "0011_page_words.sql",
+    "0011_word_rendition.sql",
+  ]);
+  assert.equal(names.includes(AUTH_MIGRATION), false);
+  assert.ok(readdirSync(join(migrationsDir, "auth")).includes(AUTH_MIGRATION));
 });
 
 test("this workspace's auth schema copy is byte-identical to its source", () => {

@@ -1,10 +1,16 @@
 import { MATCHING_LABELS, type MatchingAlgorithm } from "@/lib/paperless/types";
+import {
+  DEFAULT_TAG_COLOR,
+  normalizeTagColor,
+  TAG_COLOR_PALETTE,
+} from "@/lib/paperless/tag-colors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import { useState } from "react";
 
 export type EntityDraft = {
@@ -35,12 +41,14 @@ export function EntityForm({
     name: initial?.name ?? "",
     match: initial?.match ?? "",
     matchingAlgorithm: (initial?.matchingAlgorithm as MatchingAlgorithm) ?? "auto",
-    color: initial?.color ?? "#3d5a4c",
+    color: normalizeTagColor(initial?.color ?? DEFAULT_TAG_COLOR),
     isInboxTag: initial?.isInboxTag ?? false,
     path: initial?.path ?? "{created_year}/{correspondent}/{title}",
     notes: initial?.notes ?? "",
     dataType: initial?.dataType ?? "string",
   });
+
+  const selectedColor = normalizeTagColor(draft.color);
 
   return (
     <form
@@ -55,17 +63,43 @@ export function EntityForm({
         <Input className="mt-1" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} required />
       </div>
       {kind === "tag" ? (
-        <div className="flex items-center gap-4">
+        <div className="space-y-3">
           <div>
             <Label>Couleur</Label>
-            <input
-              type="color"
-              className="mt-1 h-10 w-14 cursor-pointer rounded-md bg-transparent"
-              value={draft.color}
-              onChange={(e) => setDraft({ ...draft, color: e.target.value })}
-            />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {TAG_COLOR_PALETTE.map((hex) => {
+                const active = selectedColor.toUpperCase() === hex.toUpperCase();
+                return (
+                  <button
+                    key={hex}
+                    type="button"
+                    title={hex}
+                    aria-label={`Couleur ${hex}`}
+                    aria-pressed={active}
+                    onClick={() => setDraft({ ...draft, color: hex })}
+                    className={cn(
+                      "size-7 rounded-full border-2 transition-transform",
+                      active
+                        ? "scale-110 border-[var(--atelier-fg,#1c1915)] ring-2 ring-[var(--atelier-accent,#c9a45c)] ring-offset-1 ring-offset-[var(--color-surface,white)]"
+                        : "border-transparent hover:scale-105",
+                    )}
+                    style={{ backgroundColor: hex }}
+                  />
+                );
+              })}
+            </div>
+            <div className="mt-2 flex items-center gap-2">
+              <input
+                type="color"
+                className="h-9 w-12 cursor-pointer rounded-md bg-transparent"
+                value={selectedColor}
+                onChange={(e) => setDraft({ ...draft, color: e.target.value })}
+                aria-label="Couleur personnalisée"
+              />
+              <span className="font-mono text-[11px] text-muted uppercase">{selectedColor}</span>
+            </div>
           </div>
-          <label className="mt-5 flex items-center gap-2 text-sm">
+          <label className="flex items-center gap-2 text-sm">
             <Switch checked={draft.isInboxTag} onCheckedChange={(v) => setDraft({ ...draft, isInboxTag: v })} />
             Étiquette Inbox
           </label>
@@ -73,7 +107,7 @@ export function EntityForm({
       ) : null}
       {kind === "path" ? (
         <div>
-          <Label>Modèle de chemin</Label>
+          <Label>Modèle</Label>
           <Input className="mt-1 font-mono text-[13px]" value={draft.path} onChange={(e) => setDraft({ ...draft, path: e.target.value })} />
         </div>
       ) : null}

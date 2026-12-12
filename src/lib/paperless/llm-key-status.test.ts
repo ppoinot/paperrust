@@ -46,7 +46,7 @@ function mockLocalStorage() {
   return memory;
 }
 
-describe("llm-keys paths and POST/PATCH body", () => {
+describe("llm-keys paths and POST/PATCH body (Odin / Regin)", () => {
   it("uses /api/settings and /api/settings/llm-keys — never /api/settings/llm", () => {
     assert.equal(SETTINGS_PATH, "/api/settings");
     assert.equal(LLM_KEYS_PATH, "/api/settings/llm-keys");

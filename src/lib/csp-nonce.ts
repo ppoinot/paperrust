@@ -1,5 +1,5 @@
 /**
- * Consume the per-response CSP nonce already stamped
+ * SYN-63 (SPA): consume the per-response CSP nonce Regin already stamped
  * on the shell / `$tsr-stream-barrier` script. Never generate a nonce and
  * never set or rewrite Content-Security-Policy headers.
  */
@@ -16,7 +16,7 @@ export const BARRIER_SCRIPT_REMOVE = "document.currentScript.remove()";
 export const TSR_SCRIPT_SELECTOR = 'script[class="$tsr"]';
 
 /**
- * Same inline script: copy `script.nonce` onto `self.__TSR_CSP_NONCE`
+ * Same inline script: copy `script.nonce` (Regin) onto `self.__TSR_CSP_NONCE`
  * and `meta[property="csp-nonce"]` (what TanStack `load-client` reads)
  * before the barrier removes itself. Not a second `<script>`.
  */
@@ -46,7 +46,7 @@ function scriptNonce(el: ScriptLike | null | undefined): string | undefined {
   if (!el) return undefined;
   if (el.tagName && el.tagName.toUpperCase() !== "SCRIPT") return undefined;
   // After parse, `getAttribute("nonce")` is empty in browsers; the IDL
-  // `.nonce` property still holds the value stamped on the tag.
+  // `.nonce` property still holds the value Regin stamped.
   const fromIdl = typeof el.nonce === "string" ? el.nonce : "";
   const fromAttr = el.getAttribute?.("nonce") ?? "";
   const n = fromIdl || fromAttr;
@@ -87,7 +87,7 @@ export function clearRememberedCspNonce(): void {
 }
 
 /**
- * Read the nonce injected on the hydration shell.
+ * Read the nonce Regin injected on the hydration shell.
  * Order: barrier stash (`self.__TSR_CSP_NONCE`) → `# $tsr-stream-barrier`
  * → `script.$tsr` → any remaining `script.nonce` (module entry).
  */

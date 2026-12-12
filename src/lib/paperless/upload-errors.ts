@@ -45,15 +45,15 @@ function mapStatus(status: number): string | null {
   return null;
 }
 
-function isNetworkFailure(err: unknown, msg: string): boolean {
-  if (err instanceof TypeError) return true;
+function isNetworkFailure(_err: unknown, msg: string): boolean {
   const m = msg.toLowerCase();
   return (
     m.includes("failed to fetch") ||
     m.includes("networkerror") ||
     m.includes("network request failed") ||
     m.includes("load failed") ||
-    m.includes("connexion") && m.includes("impossible")
+    m.includes("the internet connection appears to be offline") ||
+    (m.includes("connexion") && m.includes("impossible"))
   );
 }
 

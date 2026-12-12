@@ -7,11 +7,45 @@ import { Input } from "@/components/ui/input";
 import { AUTOMATION, MANAGE, NAV } from "./nav-config";
 import { searchDocuments } from "@/lib/paperless/actions";
 
+type ModPlatform = "mac" | "windows" | "linux";
+
+function detectModPlatform(): ModPlatform {
+  if (typeof navigator === "undefined") return "linux";
+  const uaData = (
+    navigator as Navigator & { userAgentData?: { platform?: string } }
+  ).userAgentData?.platform;
+  const hint = `${uaData ?? ""} ${navigator.platform ?? ""} ${navigator.userAgent}`.toLowerCase();
+  if (/mac|iphone|ipad|ipod/.test(hint)) return "mac";
+  if (/win/.test(hint)) return "windows";
+  return "linux";
+}
+
+function ModShortcutHint({ platform }: { platform: ModPlatform }) {
+  // Mac: Cmd+K. Elsewhere Ctrl+K — Win/Super+K is often stolen by the OS / WM.
+  if (platform === "mac") {
+    return (
+      <kbd className="font-mono text-[11px] text-[var(--atelier-faint)]" title="Cmd+K">
+        ⌘K
+      </kbd>
+    );
+  }
+  return (
+    <kbd className="font-mono text-[11px] text-[var(--atelier-faint)]" title="Ctrl+K">
+      Ctrl+K
+    </kbd>
+  );
+}
+
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
+  const [modPlatform, setModPlatform] = useState<ModPlatform>("linux");
   const router = useRouter();
+
+  useEffect(() => {
+    setModPlatform(detectModPlatform());
+  }, []);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQ(q.trim()), 250);
@@ -54,13 +88,11 @@ export function CommandPalette() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="hidden h-10 min-w-52 items-center gap-2 rounded-md bg-surface px-3 text-sm text-muted shadow-[var(--shadow-border)] md:flex"
+        className="flex h-11 min-w-[220px] items-center gap-2.5 rounded-full border border-[var(--atelier-search-border)] bg-[var(--atelier-card)] px-4 text-sm text-[var(--atelier-muted)] shadow-[var(--atelier-shadow)] transition-colors hover:border-[var(--atelier-border-strong)] hover:text-[var(--atelier-fg)]"
       >
-        <Search className="size-4" />
+        <Search className="size-4 shrink-0" strokeWidth={1.75} />
         <span className="flex-1 text-left">Rechercher</span>
-        <kbd className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-faint">
-          ⌘K
-        </kbd>
+        <ModShortcutHint platform={modPlatform} />
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-xl p-0">

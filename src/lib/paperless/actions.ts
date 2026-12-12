@@ -27,14 +27,16 @@ import type {
   DocumentDetail,
   DocumentFilter,
   DocumentListItem,
+  DocumentShare,
+  SharedInboxItem,
   Correspondent,
   DocumentType,
   LlmProvider,
   Tag,
 } from "./types";
-import type { StirlingCommitResult, StirlingEditSession } from "./stirling-edit";
-export { isPdfDocument } from "./stirling-edit";
-export type { StirlingCommitResult, StirlingEditSession, StirlingUploadStatus } from "./stirling-edit";
+import type { PdfEditCommitResult, PdfEditSession } from "./pdfcraft-edit";
+import type { WordcraftCommitResult } from "./wordcraft-edit";
+export type { PdfEditCommitResult, PdfEditSession, WordcraftCommitResult };
 export type { LlmKeyStatus, SettingsPayload } from "./llm-key-status";
 
 type Data<T> = { data: T };
@@ -54,6 +56,31 @@ export async function fetchDocuments({ data }: Data<DocumentFilter>): Promise<Do
 
 export async function fetchDocument({ data }: Data<{ id: number }>): Promise<DocumentDetail | null> {
   return getDocument<DocumentDetail>(data.id);
+}
+
+export async function fetchDocumentShares(id: number): Promise<DocumentShare[]> {
+  return api<DocumentShare[]>(`/api/documents/${id}/shares`);
+}
+
+export async function createDocumentShare(
+  id: number,
+  body: {
+    kind: "user" | "link";
+    email?: string;
+    label?: string;
+    password?: string;
+    expiresInDays?: number;
+  },
+): Promise<DocumentShare> {
+  return apiPost<DocumentShare>(`/api/documents/${id}/shares`, body);
+}
+
+export async function revokeDocumentShare(id: number, shareId: number): Promise<{ ok: boolean }> {
+  return apiDelete<{ ok: boolean }>(`/api/documents/${id}/shares/${shareId}`);
+}
+
+export async function fetchSharedInbox(): Promise<SharedInboxItem[]> {
+  return api<SharedInboxItem[]>("/api/shares/inbox");
 }
 
 export async function searchDocuments({ data }: Data<{ q: string }>): Promise<DocumentListItem[]> {
@@ -144,77 +171,35 @@ export async function rerunOcr({
   });
 }
 
-export async function startPdfStirlingEdit(documentId: number): Promise<StirlingEditSession> {
-  return apiPost<StirlingEditSession>(`/api/documents/${documentId}/edit/stirling`);
+export async function startPdfEdit(documentId: number): Promise<PdfEditSession> {
+  return apiPost<PdfEditSession>(`/api/documents/${documentId}/edit/pdfcraft`);
 }
 
 /** Cookie session (Paperrust tab). Multipart field `file` = edited PDF. */
-export async function commitPdfStirlingEdit(
-  documentId: number,
-  file: File | Blob,
-  token?: string,
-  filename?: string,
-): Promise<StirlingCommitResult> {
-  const form = new FormData();
-  const name =
-    filename?.trim() || (file instanceof File && file.name ? file.name : "document.pdf");
-  form.append("file", file, name);
-  if (token?.trim()) form.append("token", token.trim());
-  return apiForm<StirlingCommitResult>(`/api/documents/${documentId}/edit/stirling/commit`, form);
-}
-
-/** After a successful Stirling storage upload (`stirlingUpload === "ok"`). */
-export async function pullPdfStirlingEdit(
-  documentId: number,
-  token?: string,
-): Promise<StirlingCommitResult> {
-  return apiPost<StirlingCommitResult>(`/api/documents/${documentId}/edit/stirling/commit`, {
-    pull: true,
-    token,
-  });
-}
-
-/** Same-origin PdfCraft session. The iframe loads `/pdfcraft/` with the signed file URL. */
-export async function startPdfEdit(documentId: number): Promise<{
-  sessionId: string;
-  token: string;
-  editorUrl: string;
-  sourceFileUrl: string;
-  commitUrl: string;
-  expiresAt: string;
-  filename: string;
-  documentId: number;
-  mimeType: string;
-}> {
-  return apiPost(`/api/documents/${documentId}/edit/pdfcraft`);
-}
-
-/** Cookie session. Multipart field `file` is the PDF PdfCraft exported. */
 export async function commitPdfEdit(
   documentId: number,
   file: File | Blob,
   token?: string,
   filename?: string,
-): Promise<{ ok: boolean; documentId: number; ocr: { ok?: boolean; error?: string } }> {
+): Promise<PdfEditCommitResult> {
   const form = new FormData();
   const name =
     filename?.trim() || (file instanceof File && file.name ? file.name : "document.pdf");
   form.append("file", file, name);
   if (token?.trim()) form.append("token", token.trim());
-  return apiForm(`/api/documents/${documentId}/edit/pdfcraft/commit`, form);
+  return apiForm<PdfEditCommitResult>(`/api/documents/${documentId}/edit/pdfcraft/commit`, form);
 }
 
-/** Cookie session. Multipart field `file` is a Word original or the PDF WordCraft exported. */
+/** Cookie session. Multipart field `file` is a WordCraft save (original or PDF rendition). */
 export async function commitWordcraft(
   documentId: number,
   file: File | Blob,
   filename?: string,
-): Promise<{ ok: boolean; kind: "original" | "rendition" | "ignored"; documentId: number }> {
+): Promise<WordcraftCommitResult> {
   const form = new FormData();
-  const name =
-    filename?.trim() || (file instanceof File && file.name ? file.name : "document.docx");
+  const name = filename?.trim() || (file instanceof File && file.name ? file.name : "document.docx");
   form.append("file", file, name);
-  return apiForm(`/api/documents/${documentId}/wordcraft/commit`, form);
+  return apiForm<WordcraftCommitResult>(`/api/documents/${documentId}/wordcraft/commit`, form);
 }
 
 export async function createNamedTag(name: string): Promise<Tag> {
@@ -390,8 +375,8 @@ export async function patchLlmApiKey({
   try {
     let raw: unknown;
     try {
-      // PATCH /api/settings/llm-keys with provider=xai is the live contract.
-      // /api/settings/llm is not a route.
+      // Regin: PATCH /api/settings/llm-keys + provider=xai is the live contract.
+      // Never call /api/settings/llm (404 on beta).
       raw = await apiPatch<unknown>(LLM_KEYS_PATH, body);
     } catch (err) {
       const status = httpStatusOf(err);
