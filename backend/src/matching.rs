@@ -21,8 +21,9 @@ fn tokens_from_normalized(normalized: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Two-row Levenshtein with early length bail-out.
-fn levenshtein(a: &str, b: &str) -> usize {
+/// Two-row Levenshtein. A finished row whose minimum exceeds `max_d` is a
+/// lower bound on the distance, so the rest of the matrix is abandoned.
+fn levenshtein(a: &str, b: &str, max_d: usize) -> usize {
     if a == b {
         return 0;
     }
@@ -44,10 +45,100 @@ fn levenshtein(a: &str, b: &str) -> usize {
             cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
             row_min = row_min.min(cur[j]);
         }
+        if row_min > max_d {
+            return row_min;
+        }
         std::mem::swap(&mut prev, &mut cur);
-        let _ = row_min; // kept for future banded early-exit
     }
     prev[n]
+}
+
+const USER_REGEX_MAX_BYTES: usize = 512;
+const USER_REGEX_SIZE_LIMIT: usize = 256 * 1024;
+const USER_REGEX_PASS_CAP: usize = 256;
+
+struct CompiledUserRegex {
+    pattern: String,
+    insensitive: bool,
+    compiled: Option<regex::Regex>,
+}
+
+struct UserRegexPass {
+    /// `(haystack ptr, len)` of the classify/match pass currently cached.
+    scope: Option<(usize, usize)>,
+    entries: Vec<CompiledUserRegex>,
+}
+
+thread_local! {
+    static USER_REGEX_PASS: std::cell::RefCell<UserRegexPass> =
+        std::cell::RefCell::new(UserRegexPass {
+            scope: None,
+            entries: Vec::new(),
+        });
+}
+
+#[cfg(test)]
+thread_local! {
+    static USER_REGEX_COMPILES: std::cell::Cell<u32> = std::cell::Cell::new(0);
+}
+
+fn compile_user_regex(pattern: &str, insensitive: bool) -> Option<regex::Regex> {
+    #[cfg(test)]
+    USER_REGEX_COMPILES.with(|n| n.set(n.get() + 1));
+    regex::RegexBuilder::new(pattern)
+        .case_insensitive(insensitive)
+        .size_limit(USER_REGEX_SIZE_LIMIT)
+        .build()
+        .ok()
+}
+
+/// One compile per `(pattern, case-sensitivity)` while the haystack allocation
+/// stays the same. Callers match entity by entity on that haystack; this is
+/// not a process-wide cache of user patterns.
+fn user_regex_is_match(pattern: &str, insensitive: bool, haystack: &str) -> bool {
+    if pattern.len() > USER_REGEX_MAX_BYTES {
+        return false;
+    }
+    let compiled = USER_REGEX_PASS.with(|cell| {
+        let mut pass = cell.borrow_mut();
+        let scope = (haystack.as_ptr() as usize, haystack.len());
+        if pass.scope != Some(scope) {
+            pass.entries.clear();
+            pass.scope = Some(scope);
+        }
+        if let Some(found) = pass
+            .entries
+            .iter()
+            .find(|e| e.insensitive == insensitive && e.pattern == pattern)
+        {
+            found.compiled.clone()
+        } else {
+            let compiled = compile_user_regex(pattern, insensitive);
+            if pass.entries.len() >= USER_REGEX_PASS_CAP {
+                pass.entries.clear();
+            }
+            pass.entries.push(CompiledUserRegex {
+                pattern: pattern.to_string(),
+                insensitive,
+                compiled: compiled.clone(),
+            });
+            compiled
+        }
+    });
+    compiled
+        .as_ref()
+        .map(|re| re.is_match(haystack))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+fn clear_user_regex_pass() {
+    USER_REGEX_PASS.with(|cell| {
+        let mut pass = cell.borrow_mut();
+        pass.scope = None;
+        pass.entries.clear();
+    });
+    USER_REGEX_COMPILES.with(|n| n.set(0));
 }
 
 fn matches_with_text(
@@ -69,11 +160,7 @@ fn matches_with_text(
             .into_iter()
             .all(|t| text.contains(t)),
         "exact" => text.contains(&pat),
-        "regex" => regex::RegexBuilder::new(pattern)
-            .case_insensitive(insensitive)
-            .build()
-            .map(|re| re.is_match(haystack_raw))
-            .unwrap_or(false),
+        "regex" => user_regex_is_match(pattern, insensitive, haystack_raw),
         "fuzzy" => {
             let words: Vec<&str> = text
                 .split(|c: char| c.is_whitespace() || ".,;:!?".contains(c))
@@ -86,7 +173,7 @@ fn matches_with_text(
                     if la.abs_diff(lb) > max_d {
                         return false;
                     }
-                    levenshtein(t, w) <= max_d
+                    levenshtein(t, w, max_d) <= max_d
                 })
             })
         }
@@ -142,4 +229,46 @@ pub fn match_entity_pre(
     };
     let text = if insensitive { text_ci } else { text_cs };
     matches_algorithm_pre(algorithm, pattern, text, content_raw, insensitive)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_regex_does_not_panic() {
+        clear_user_regex_pass();
+        let pattern = "a".repeat(513);
+        let hay = pattern.clone();
+        assert!(!matches_algorithm("regex", &pattern, &hay, false));
+        assert_eq!(USER_REGEX_COMPILES.with(|n| n.get()), 0);
+    }
+
+    #[test]
+    fn explosive_regex_fails_closed_without_panic() {
+        clear_user_regex_pass();
+        // Counted repetition unrolls past the 256 KiB builder cap. A prefix
+        // that would match if compilation succeeded must still fail closed.
+        assert!(!matches_algorithm("regex", "(foo|a{100}{100})", "foo", false));
+        assert!(matches_algorithm("regex", "CHF|facture", "Total facture TTC", false));
+        assert!(!matches_algorithm("regex", "(unclosed", "facture", false));
+    }
+
+    #[test]
+    fn user_regex_compiles_once_per_pass_and_keeps_case_key() {
+        clear_user_regex_pass();
+        let hay = "facture 12 et totale";
+        assert!(matches_algorithm("regex", "Facture", hay, true));
+        assert!(!matches_algorithm("regex", "Facture", hay, false));
+        assert!(matches_algorithm("regex", "Facture", hay, true));
+        assert!(matches_algorithm("regex", "totale", hay, false));
+        assert!(matches_algorithm("regex", "totale", hay, false));
+        assert_eq!(USER_REGEX_COMPILES.with(|n| n.get()), 3);
+    }
+
+    #[test]
+    fn fuzzy_matches_close_word_and_rejects_far_word() {
+        assert!(matches_algorithm("fuzzy", "facture", "paye fakture totale", true));
+        assert!(!matches_algorithm("fuzzy", "facture", "zzzzzzzz document", true));
+    }
 }

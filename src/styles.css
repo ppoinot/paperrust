@@ -2,79 +2,42 @@
 @import "tw-animate-css";
 @import "./components/documents/pdf-text-layer.css";
 
-/* Self-hosted OFL faces (public/fonts). Latin + latin-ext cover the French UI
-   (é, œ, €). Other scripts fall back to the system stack in --font-*. */
+/* Self-hosted OFL Anonymous Pro (public/fonts) — UI mono style. */
 @font-face {
-  font-family: "Fraunces";
-  font-style: normal;
-  font-weight: 500 600;
-  font-display: swap;
-  src: url("/fonts/fraunces-latin-ext.woff2") format("woff2");
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
-@font-face {
-  font-family: "Fraunces";
-  font-style: normal;
-  font-weight: 500 600;
-  font-display: swap;
-  src: url("/fonts/fraunces-latin.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: "IBM Plex Sans";
-  font-style: normal;
-  font-weight: 400 600;
-  font-stretch: 100%;
-  font-display: swap;
-  src: url("/fonts/ibm-plex-sans-latin-ext.woff2") format("woff2");
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
-@font-face {
-  font-family: "IBM Plex Sans";
-  font-style: normal;
-  font-weight: 400 600;
-  font-stretch: 100%;
-  font-display: swap;
-  src: url("/fonts/ibm-plex-sans-latin.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: "IBM Plex Mono";
+  font-family: "Anonymous Pro";
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url("/fonts/ibm-plex-mono-400-latin-ext.woff2") format("woff2");
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+  src: url("/fonts/anonymouspro-regular.woff2") format("woff2");
 }
 @font-face {
-  font-family: "IBM Plex Mono";
+  font-family: "Anonymous Pro";
   font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/anonymouspro-bold.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Anonymous Pro";
+  font-style: italic;
   font-weight: 400;
   font-display: swap;
-  src: url("/fonts/ibm-plex-mono-400-latin.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  src: url("/fonts/anonymouspro-italic.woff2") format("woff2");
 }
 @font-face {
-  font-family: "IBM Plex Mono";
-  font-style: normal;
-  font-weight: 500;
+  font-family: "Anonymous Pro";
+  font-style: italic;
+  font-weight: 700;
   font-display: swap;
-  src: url("/fonts/ibm-plex-mono-500-latin-ext.woff2") format("woff2");
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url("/fonts/ibm-plex-mono-500-latin.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  src: url("/fonts/anonymouspro-bolditalic.woff2") format("woff2");
 }
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
-  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Fraunces", "Iowan Old Style", Georgia, serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-sans: "Anonymous Pro", ui-monospace, "Cascadia Code", "SF Mono", Menlo, monospace;
+  --font-display: "Anonymous Pro", ui-monospace, "Cascadia Code", "SF Mono", Menlo, monospace;
+  --font-mono: "Anonymous Pro", ui-monospace, "Cascadia Code", "SF Mono", Menlo, monospace;
 
   --color-bg: #f3efe6;
   --color-fg: #1c1915;
@@ -113,6 +76,78 @@
   --motion-fast: 250ms;
 }
 
+/* Atelier dashboard tokens (light default) */
+:root {
+  --atelier-bg: #f6f3ec;
+  --atelier-fg: #1c1915;
+  --atelier-card: #ffffff;
+  --atelier-card-hover: #fffcf7;
+  --atelier-muted: #9a9284;
+  --atelier-faint: #b0a898;
+  --atelier-border: #ebe6dc;
+  --atelier-border-strong: #d4cdc0;
+  --atelier-row: #efebe3;
+  --atelier-pill: #f0ebe1;
+  --atelier-pill-fg: #8a7f6e;
+  --atelier-track: #f0ebe1;
+  --atelier-accent: #c9a45c;
+  --atelier-sidebar: #ffffff;
+  --atelier-nav-hover: #f4f1ea;
+  --atelier-thumb: #f3efe6;
+  --atelier-shadow:
+    0 1px 2px rgb(28 25 21 / 0.04),
+    0 8px 24px rgb(28 25 21 / 0.04);
+  --atelier-search-border: #e5e0d6;
+}
+
+.dark {
+  --color-bg: #12100e;
+  --color-fg: #f0ebe3;
+  --color-surface: #1c1915;
+  --color-surface-2: #2a2620;
+  --color-muted: #a69e90;
+  --color-faint: #7a7368;
+  --color-border: #3a342c;
+  --color-primary: #c9a45c;
+  --color-primary-fg: #1c1915;
+  --color-primary-hover: #d4b36e;
+  --color-sidebar: #0e0c0a;
+  --color-sidebar-fg: #f0ebe3;
+  --color-sidebar-muted: #8a8478;
+  --color-sidebar-hover: #1c1915;
+  --color-sidebar-active: #2a241c;
+  --color-danger: #e07070;
+  --color-danger-fg: #1c1915;
+  --color-warn: #d4a05a;
+  --color-ok: #6db892;
+  --color-ring: #c9a45c;
+  --shadow-border:
+    0px 0px 0px 1px rgb(255 255 255 / 0.06),
+    0px 1px 2px -1px rgb(0 0 0 / 0.4),
+    0px 2px 4px 0px rgb(0 0 0 / 0.3);
+
+  --atelier-bg: #12100e;
+  --atelier-fg: #f0ebe3;
+  --atelier-card: #1c1915;
+  --atelier-card-hover: #24201a;
+  --atelier-muted: #9a9284;
+  --atelier-faint: #7a7368;
+  --atelier-border: #2e2922;
+  --atelier-border-strong: #4a4338;
+  --atelier-row: #2a2620;
+  --atelier-pill: #2a2620;
+  --atelier-pill-fg: #c4b8a4;
+  --atelier-track: #2a2620;
+  --atelier-accent: #c9a45c;
+  --atelier-sidebar: #161310;
+  --atelier-nav-hover: #24201a;
+  --atelier-thumb: #2a2620;
+  --atelier-shadow:
+    0 1px 2px rgb(0 0 0 / 0.35),
+    0 10px 28px rgb(0 0 0 / 0.35);
+  --atelier-search-border: #3a342c;
+}
+
 @layer base {
   html {
     -webkit-font-smoothing: antialiased;
@@ -134,7 +169,10 @@
 
   body {
     font-family: var(--font-sans);
-    line-height: 1.5;
+    font-size: 15px;
+    line-height: 1.55;
+    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
   }
 
   h1,
@@ -142,9 +180,16 @@
   h3 {
     text-wrap: balance;
     font-family: var(--font-display);
-    font-weight: 600;
-    letter-spacing: -0.03em;
-    line-height: 1.15;
+    font-weight: 700;
+    letter-spacing: 0;
+    line-height: 1.2;
+  }
+
+  code,
+  kbd,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
   }
 
   p {
@@ -171,18 +216,53 @@
 }
 
 .paper-thumb {
-  outline: 1px solid rgb(28 25 21 / 0.1);
+  outline: 1px solid color-mix(in oklab, var(--atelier-fg) 10%, transparent);
   outline-offset: -1px;
-  background: #fbf7ee;
+  background: var(--atelier-thumb);
+}
+
+.paper-thumb--fallback {
+  display: block;
+}
+
+/* Thin atelier scrollbar (Par type, sidebars, etc.) */
+.atelier-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--atelier-muted) 45%, transparent) transparent;
+}
+
+.atelier-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.atelier-scroll::-webkit-scrollbar-track {
+  background: transparent;
+  margin-block: 4px;
+}
+
+.atelier-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--atelier-muted) 40%, transparent);
+}
+
+.atelier-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--atelier-muted) 70%, transparent);
+}
+
+.atelier-scroll::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .tabular {
   font-variant-numeric: tabular-nums;
 }
 
-/* Hard cap: beta measured the old Tailwind h-48 (192px). Pixels, not rem. */
+/* Soft cap for the Accueil month chart — keep layout stable. */
 #dashboard-month-chart,
 .dashboard-month-chart {
-  height: 112px;
-  max-height: 112px;
+  height: 168px;
+  max-height: 168px;
 }

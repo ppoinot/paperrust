@@ -554,7 +554,7 @@ mod tests {
         assert!(!is_documents_read_request(&Method::GET, "/api/settings/api-tokens"));
         assert!(!is_documents_read_request(&Method::DELETE, "/api/documents/42"));
         assert!(!is_documents_read_request(&Method::GET, "/api/documents/query"));
-        assert!(!is_documents_read_request(&Method::GET, "/api/documents/42/edit/stirling"));
+        assert!(!is_documents_read_request(&Method::GET, "/api/documents/42/edit/pdfcraft"));
         assert!(!is_documents_read_request(&Method::GET, "/api/workflows"));
         assert!(!is_documents_read_request(&Method::POST, "/api/notes"));
         assert!(is_documents_read_request(&Method::GET, "/api/documents/42/text"));
@@ -563,6 +563,13 @@ mod tests {
         assert!(!is_documents_read_request(&Method::GET, "/api/jobs"));
         assert!(!is_documents_read_request(&Method::GET, "/api/diagnostics"));
         assert!(!is_documents_read_request(&Method::POST, "/api/mcp"));
+        assert!(!is_documents_read_request(&Method::GET, "/api/documents/42/shares"));
+        assert!(!is_documents_read_request(&Method::POST, "/api/documents/42/shares"));
+        assert!(!is_documents_read_request(&Method::DELETE, "/api/documents/42/shares/1"));
+        assert!(!is_documents_read_request(&Method::PATCH, "/api/documents/42/shares/1"));
+        assert!(!is_documents_meta_request(&Method::PATCH, "/api/documents/42/shares/1"));
+        assert_eq!(required_scope(&Method::PATCH, "/api/documents/42/shares/1"), None);
+        assert!(!is_documents_read_request(&Method::GET, "/api/shares/inbox"));
     }
 
     #[test]

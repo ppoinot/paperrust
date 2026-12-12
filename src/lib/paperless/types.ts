@@ -91,9 +91,39 @@ export type DocumentDetail = DocumentListItem & {
   fileData: string | null;
   /** Downloadable original at GET /api/documents/:id/file */
   hasOriginal?: boolean;
+  /** WordCraft exported a PDF used for preview and OCR. Absent on older responses. */
+  hasRendition?: boolean;
   notes: DocumentNote[];
   customValues: { fieldId: number; name: string; dataType: string; value: string | null }[];
   history: { id: number; action: string; detail: string | null; createdAt: string }[];
+  /** Absent or `owner` for the holder. `shared` is read-only. */
+  access?: "owner" | "shared";
+};
+
+export type DocumentShare = {
+  id: number;
+  kind: "user" | "link";
+  email: string | null;
+  label: string | null;
+  hasPassword: boolean;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+  tokenPrefix: string | null;
+  /** Present once, on the response that creates a link. */
+  url?: string | null;
+};
+
+export type SharedInboxItem = {
+  id: number;
+  title: string;
+  createdDate: string | null;
+  originalFilename: string | null;
+  mimeType: string;
+  pageCount: number;
+  sharedAt: string;
+  ownerName: string;
+  expiresAt: string | null;
 };
 
 export type DocumentFilter = {
@@ -185,7 +215,7 @@ export type DashboardStats = {
   ocrPending: number;
   recent: DocumentListItem[];
   byMonth: { month: string; count: number }[];
-  byType: { name: string; count: number }[];
+  byType: { id?: number | null; name: string; count: number }[];
   jobs: ConsumeJob[];
   views: SavedView[];
 };

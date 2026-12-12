@@ -13,6 +13,7 @@ import {
   type FicheSaveStatus,
 } from "@/components/documents/document-fiche-form";
 import { DocumentPages } from "@/components/documents/document-pages";
+import { SharePanel } from "@/components/documents/share-panel";
 import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
 import { fetchDocument, rerunOcr } from "@/lib/paperless/actions";
@@ -72,6 +73,7 @@ function DocumentDetail() {
   const [editing, setEditing] = useState(false);
   const [wordOpen, setWordOpen] = useState(false);
   const [wordClosed, setWordClosed] = useState(false);
+  const [wordMounted, setWordMounted] = useState(false);
   const [wordDirty, setWordDirty] = useState(false);
   const editorFrameRef = useRef<HTMLIFrameElement>(null);
   const wordFrameRef = useRef<HTMLIFrameElement>(null);
@@ -83,7 +85,10 @@ function DocumentDetail() {
   const wordDoc = doc
     ? documentFileEditTarget(doc.mimeType, doc.originalFilename) === "wordcraft"
     : false;
-  const showWordEditor = Boolean(doc) && wordDoc && !wordClosed && wordOpen;
+  const wordHasPreview = Boolean(doc?.hasRendition);
+  const sharedDoc = doc?.access === "shared";
+  const showWordEditor =
+    Boolean(doc) && !sharedDoc && wordDoc && !wordClosed && (wordOpen || !wordHasPreview);
   const author = identity.isPending ? null : (identity.data?.name ?? "");
 
   const hideWordEditor = useCallback(() => {
@@ -93,6 +98,35 @@ function DocumentDetail() {
     const next = `${window.location.pathname}${window.location.search}`;
     window.history.replaceState(window.history.state, "", next);
   }, []);
+
+  useEffect(() => {
+    setWordOpen(false);
+    setWordClosed(false);
+    setWordMounted(false);
+    setWordDirty(false);
+  }, [docId]);
+
+  useEffect(() => {
+    if (!sharedDoc && wordDoc && !wordHasPreview && !wordClosed) setWordOpen(true);
+  }, [sharedDoc, wordDoc, wordHasPreview, wordClosed]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || window.location.hash !== "#edition") return;
+    if (sharedDoc || !wordDoc) return;
+    setWordClosed(false);
+    setWordOpen(true);
+  }, [docId, sharedDoc, wordDoc]);
+
+  useEffect(() => {
+    if (showWordEditor) setWordMounted(true);
+  }, [showWordEditor]);
+
+  const refreshWord = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: ["document", docId] });
+    void qc.invalidateQueries({ queryKey: ["documents"] });
+    void qc.invalidateQueries({ queryKey: ["dashboard"] });
+    setViewerEpoch((n) => n + 1);
+  }, [qc, docId]);
 
   const clearEditSession = useCallback(() => {
     setEditSession(null);
@@ -107,31 +141,6 @@ function DocumentDetail() {
     clearEditSession();
   }, [qc, docId, clearEditSession]);
 
-  const refreshWord = useCallback(() => {
-    void qc.invalidateQueries({ queryKey: ["document", docId] });
-    void qc.invalidateQueries({ queryKey: ["documents"] });
-    void qc.invalidateQueries({ queryKey: ["dashboard"] });
-    setViewerEpoch((n) => n + 1);
-  }, [qc, docId]);
-
-  useEffect(() => {
-    setWordOpen(false);
-    setWordClosed(false);
-    setWordDirty(false);
-    clearEditSession();
-  }, [docId, clearEditSession]);
-
-  useEffect(() => {
-    if (wordDoc && !wordClosed) setWordOpen(true);
-  }, [wordDoc, wordClosed]);
-
-  useEffect(() => {
-    if (typeof window === "undefined" || window.location.hash !== "#edition") return;
-    if (!wordDoc) return;
-    setWordClosed(false);
-    setWordOpen(true);
-  }, [docId, wordDoc]);
-
   useEffect(() => {
     if (!editSession) return;
     if (isPdfEditSessionExpired(editSession)) {
@@ -139,14 +148,14 @@ function DocumentDetail() {
       clearEditSession();
       return;
     }
-    const expires = Date.parse(editSession.expiresAt);
-    const ms = expires - Date.now();
+    const t = Date.parse(editSession.expiresAt);
+    const ms = t - Date.now();
     if (!Number.isFinite(ms) || ms <= 0) return;
-    const timer = window.setTimeout(() => {
+    const id = window.setTimeout(() => {
       toast.error(PDF_SESSION_EXPIRED);
       clearEditSession();
     }, ms);
-    return () => window.clearTimeout(timer);
+    return () => window.clearTimeout(id);
   }, [editSession, clearEditSession]);
 
   const onSessionStarted = useCallback((session: PdfEditSession) => {
@@ -157,6 +166,22 @@ function DocumentDetail() {
     setEditSession(session);
     setEditing(true);
   }, []);
+
+  useEffect(() => {
+    if (!editing) return;
+    const win = editorFrameRef.current?.contentWindow;
+    if (!win) return;
+    let inner = 0;
+    const outer = window.requestAnimationFrame(() => {
+      inner = window.requestAnimationFrame(() => {
+        win.dispatchEvent(new Event("resize"));
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(outer);
+      if (inner) window.cancelAnimationFrame(inner);
+    };
+  }, [editing]);
 
   const ocr = useMutation({
     mutationFn: () => {
@@ -207,6 +232,7 @@ function DocumentDetail() {
 
   const fileHref = `/api/documents/${docId}/file`;
   const canDownload = Boolean(doc.hasOriginal) || doc.fileSize > 0;
+  const shared = doc.access === "shared";
   const statusLabel = saveStatusLabel(saveStatus);
   const liveSession =
     editSession && editSession.documentId === docId && !isPdfEditSessionExpired(editSession)
@@ -220,36 +246,42 @@ function DocumentDetail() {
         <div className="flex items-center gap-2">
           {statusLabel ? (
             <span
-              className={saveStatus === "error" ? "text-sm text-danger" : "text-sm text-muted"}
+              className={
+                saveStatus === "error"
+                  ? "text-sm text-danger"
+                  : "text-sm text-muted"
+              }
               aria-live="polite"
             >
               {statusLabel}
             </span>
           ) : null}
-          <DocumentEditButton
-            documentId={docId}
-            mimeType={doc.mimeType}
-            filename={doc.originalFilename}
-            hasFile={canDownload}
-            editing={wordDoc ? showWordEditor : Boolean(liveSession) && editing}
-            sessionOpen={wordDoc ? true : Boolean(liveSession)}
-            onShowReading={() => {
-              if (wordDoc) {
-                hideWordEditor();
-                return;
-              }
-              setEditing(false);
-            }}
-            onShowEditing={() => {
-              if (wordDoc) {
-                setWordClosed(false);
-                setWordOpen(true);
-                return;
-              }
-              setEditing(true);
-            }}
-            onSessionStarted={onSessionStarted}
-          />
+          {shared ? null : (
+            <DocumentEditButton
+              documentId={docId}
+              mimeType={doc.mimeType}
+              filename={doc.originalFilename}
+              hasFile={canDownload}
+              editing={wordDoc ? showWordEditor : Boolean(liveSession) && editing}
+              sessionOpen={wordDoc ? true : Boolean(liveSession)}
+              onShowReading={() => {
+                if (wordDoc) {
+                  hideWordEditor();
+                  return;
+                }
+                setEditing(false);
+              }}
+              onShowEditing={() => {
+                if (wordDoc) {
+                  setWordClosed(false);
+                  setWordOpen(true);
+                  return;
+                }
+                setEditing(true);
+              }}
+              onSessionStarted={onSessionStarted}
+            />
+          )}
           {canDownload ? (
             <Button variant="outline" size="sm" asChild>
               <a href={fileHref} download={doc.originalFilename ?? "document"}>
@@ -258,30 +290,39 @@ function DocumentDetail() {
               </a>
             </Button>
           ) : null}
-          <Button variant="outline" size="sm" onClick={() => ocr.mutate()} disabled={ocr.isPending}>
-            {ocr.isPending ? <Loader2 className="size-4 animate-spin" /> : <ScanText className="size-4" />}
-            OCR
-          </Button>
+          {shared ? null : (
+            <Button variant="outline" size="sm" onClick={() => ocr.mutate()} disabled={ocr.isPending}>
+              {ocr.isPending ? <Loader2 className="size-4 animate-spin" /> : <ScanText className="size-4" />}
+              OCR
+            </Button>
+          )}
         </div>
       }
     >
       <div className="mb-4">
-        <Link
-          to="/documents"
-          search={{}}
-          className="inline-flex items-center gap-1 text-sm text-muted hover:text-fg"
-          onClick={(event) => {
-            if (!wordDirty) return;
-            if (!window.confirm(WORD_DIRTY_LEAVE)) event.preventDefault();
-          }}
-        >
-          <ArrowLeft className="size-4" />
-          Documents
-        </Link>
+        {shared ? (
+          <Link to="/shared" className="inline-flex items-center gap-1 text-sm text-muted hover:text-fg">
+            <ArrowLeft className="size-4" />
+            Partagés avec moi
+          </Link>
+        ) : (
+          <Link
+            to="/documents"
+            search={{}}
+            className="inline-flex items-center gap-1 text-sm text-muted hover:text-fg"
+            onClick={(event) => {
+              if (!wordDirty) return;
+              if (!window.confirm(WORD_DIRTY_LEAVE)) event.preventDefault();
+            }}
+          >
+            <ArrowLeft className="size-4" />
+            Documents
+          </Link>
+        )}
       </div>
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(18rem,0.9fr)] lg:items-start">
         <div className="space-y-4">
-          {wordDoc && author !== null ? (
+          {wordMounted && !shared && author !== null ? (
             <div
               className={
                 showWordEditor
@@ -306,7 +347,9 @@ function DocumentDetail() {
                     const origin = typeof window === "undefined" ? "" : window.location.origin;
                     let opened = false;
                     try {
-                      opened = origin ? openUrlViaAnchor(wordEditionTabUrl(origin, docId)) : false;
+                      opened = origin
+                        ? openUrlViaAnchor(wordEditionTabUrl(origin, docId))
+                        : false;
                     } catch {
                       opened = false;
                     }
@@ -321,7 +364,7 @@ function DocumentDetail() {
                 filename={doc.originalFilename || "document.docx"}
                 author={author}
                 frameRef={wordFrameRef}
-                autoExport
+                autoExport={!wordHasPreview}
                 onDirty={setWordDirty}
                 onCommitted={(result) => {
                   if (result.kind === "rendition") toast.success(WORD_RENDITION_SAVED);
@@ -375,7 +418,9 @@ function DocumentDetail() {
               ) : null}
             </div>
           ) : null}
-          {showWordEditor || (editing && liveSession) ? null : wordDoc ? (
+          {showWordEditor || (editing && liveSession) ? null : wordDoc &&
+            !shared &&
+            !wordHasPreview ? (
             <div className="rounded-xl bg-surface p-4 text-sm text-muted shadow-[var(--shadow-border)]">
               L’aperçu PDF n’est pas encore prêt. Éditer rouvre le document.
             </div>
@@ -394,7 +439,17 @@ function DocumentDetail() {
           )}
         </div>
         <div className="space-y-4">
-          <DocumentFicheForm docId={docId} doc={doc} onSaveStatusChange={onSaveStatusChange} />
+          {shared ? (
+            <section className="rounded-xl bg-surface p-4 text-sm shadow-[var(--shadow-border)]">
+              <p className="text-muted">Lecture seule. Ce document vous a été partagé.</p>
+              {doc.correspondentName ? <p className="mt-2">Correspondant : {doc.correspondentName}</p> : null}
+              {doc.documentTypeName ? <p>Type : {doc.documentTypeName}</p> : null}
+              {doc.createdDate ? <p>Date : {doc.createdDate}</p> : null}
+            </section>
+          ) : (
+            <DocumentFicheForm docId={docId} doc={doc} onSaveStatusChange={onSaveStatusChange} />
+          )}
+          {shared ? null : <SharePanel docId={docId} />}
         </div>
       </div>
     </AppShell>

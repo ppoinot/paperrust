@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { FolderTree, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { deletePath, fetchCatalog, upsertPath } from "@/lib/paperless/actions";
+import { folderTree } from "@/lib/paperless/folder-tree";
 import { MATCHING_LABELS, type StoragePath } from "@/lib/paperless/types";
 
 export const Route = createFileRoute("/storage-paths")({ component: Page });
@@ -31,7 +32,7 @@ function Page() {
     onSuccess: () => {
       setEditing(null);
       qc.invalidateQueries();
-      toast.success("Chemin enregistré");
+      toast.success("Dossier enregistré");
     },
   });
   const remove = useMutation({
@@ -40,10 +41,11 @@ function Page() {
   });
 
   const items = catalog.data?.storagePaths ?? [];
+  const rows = folderTree(items);
 
   return (
     <AppShell
-      title="Chemins de stockage"
+      title="Dossiers"
       actions={
         <Button size="sm" onClick={() => setEditing("new")}>
           <Plus className="size-4" />
@@ -52,17 +54,20 @@ function Page() {
       }
     >
       <p className="mb-4 max-w-2xl text-sm text-muted">
-        Modèles du type <code className="font-mono text-xs">{"{created_year}/{correspondent}/{title}"}</code> — comme dans Paperless.
+        Chaque dossier a un nom et un modèle, par exemple{" "}
+        <code className="font-mono text-xs">{"{created_year}/{correspondent}/{title}"}</code>. Une
+        barre dans le nom le range sous son parent. Cliquez un nom pour voir les documents de ce
+        dossier.
       </p>
       {items.length === 0 && !catalog.isLoading ? (
         <EmptyState
           icon={FolderTree}
-          title="Aucun chemin de stockage"
-          description="Définissez des modèles de chemins pour organiser l'archivage logique des documents."
+          title="Aucun dossier"
+          description="Un dossier range les documents sous un nom. Le modèle décrit comment les nommer."
           action={
             <Button size="sm" onClick={() => setEditing("new")}>
               <Plus className="size-4" />
-              Nouveau chemin
+              Nouveau dossier
             </Button>
           }
         />
@@ -78,33 +83,40 @@ function Page() {
               </tr>
             </thead>
             <tbody>
-              {items.map((p) => (
-                <tr key={p.id} className="border-b border-border/70 last:border-0">
-                  <td className="px-4 py-2 font-medium">{p.name}</td>
-                  <td className="px-4 py-2 font-mono text-xs">{p.path}</td>
-                  <td className="px-4 py-2 text-muted">{MATCHING_LABELS[p.matchingAlgorithm]}</td>
-                  <td className="px-4 py-2 text-right">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Modifier ${p.name}`}
-                      title={`Modifier ${p.name}`}
-                      onClick={() => setEditing(p)}
-                    >
-                      <Pencil className="size-4" aria-hidden />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Supprimer ${p.name}`}
-                      title={`Supprimer ${p.name}`}
-                      onClick={() => remove.mutate(p.id)}
-                    >
-                      <Trash2 className="size-4" aria-hidden />
-                    </Button>
-                  </td>
-                </tr>
-              ))}
+              {rows.map((row) =>
+                row.kind === "group" ? (
+                  <tr
+                    key={`group:${row.fullName}`}
+                    className="border-b border-border/70 last:border-0"
+                  >
+                    <td className="px-4 py-2 font-medium">
+                      <span
+                        className="inline-flex min-w-0 items-center"
+                        style={{ paddingLeft: `${row.depth * 1.25}rem` }}
+                        title={`Groupe ${row.fullName}`}
+                      >
+                        {row.depth > 0 ? (
+                          <span aria-hidden className="mr-2 h-4 w-px shrink-0 bg-border" />
+                        ) : null}
+                        {row.label}
+                        <span className="sr-only">, groupe</span>
+                      </span>
+                    </td>
+                    <td className="px-4 py-2" />
+                    <td className="px-4 py-2" />
+                    <td className="px-4 py-2" />
+                  </tr>
+                ) : (
+                  <FolderRow
+                    key={row.item.id}
+                    path={row.item}
+                    depth={row.depth}
+                    label={row.label}
+                    onEdit={() => setEditing(row.item)}
+                    onDelete={() => remove.mutate(row.item.id)}
+                  />
+                ),
+              )}
             </tbody>
           </table>
         </div>
@@ -112,7 +124,9 @@ function Page() {
       <Dialog open={editing !== null} onOpenChange={(o) => !o && setEditing(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{editing === "new" ? "Nouveau chemin" : "Modifier"}</DialogTitle>
+            <DialogTitle>
+              {editing === "new" ? "Nouveau dossier" : "Modifier le dossier"}
+            </DialogTitle>
           </DialogHeader>
           <EntityForm
             kind="path"
@@ -124,5 +138,63 @@ function Page() {
         </DialogContent>
       </Dialog>
     </AppShell>
+  );
+}
+
+function FolderRow({
+  path,
+  depth,
+  label,
+  onEdit,
+  onDelete,
+}: {
+  path: StoragePath;
+  depth: number;
+  label: string;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <tr className="border-b border-border/70 last:border-0">
+      <td className="px-4 py-2 font-medium">
+        <span
+          className="inline-flex min-w-0 items-center"
+          style={{ paddingLeft: `${depth * 1.25}rem` }}
+        >
+          {depth > 0 ? <span aria-hidden className="mr-2 h-4 w-px shrink-0 bg-border" /> : null}
+          <Link
+            to="/documents"
+            search={{ folder: String(path.id) }}
+            className="text-primary hover:underline"
+            title={path.name}
+            aria-label={`Documents du dossier ${path.name}`}
+          >
+            {label}
+          </Link>
+        </span>
+      </td>
+      <td className="px-4 py-2 font-mono text-xs">{path.path}</td>
+      <td className="px-4 py-2 text-muted">{MATCHING_LABELS[path.matchingAlgorithm]}</td>
+      <td className="px-4 py-2 text-right">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={`Modifier ${path.name}`}
+          title={`Modifier ${path.name}`}
+          onClick={onEdit}
+        >
+          <Pencil className="size-4" aria-hidden />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={`Supprimer ${path.name}`}
+          title={`Supprimer ${path.name}`}
+          onClick={onDelete}
+        >
+          <Trash2 className="size-4" aria-hidden />
+        </Button>
+      </td>
+    </tr>
   );
 }

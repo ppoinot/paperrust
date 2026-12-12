@@ -9,34 +9,53 @@ export type DocumentsSearch = {
   view?: string;
   inbox?: boolean;
   correspondent?: string;
+  folder?: string;
+  type?: string;
 };
+
+function searchText(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const text = String(value).trim();
+  return text || undefined;
+}
+
+function positiveId(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const id = Number(value);
+  return Number.isFinite(id) && id > 0 ? id : undefined;
+}
 
 export const Route = createFileRoute("/documents/")({
   validateSearch: (search: Record<string, unknown>): DocumentsSearch => {
     const next: DocumentsSearch = {};
     // TanStack JSON-parses ?view=2 as a number — coerce so saved views match.
-    if (search.view !== undefined && search.view !== null && String(search.view).trim()) {
-      next.view = String(search.view);
-    }
+    const view = searchText(search.view);
+    if (view) next.view = view;
     if (search.inbox === "1" || search.inbox === true || search.inbox === 1) next.inbox = true;
-    if (
-      search.correspondent !== undefined &&
-      search.correspondent !== null &&
-      String(search.correspondent).trim()
-    ) {
-      next.correspondent = String(search.correspondent);
-    }
+    const correspondent = searchText(search.correspondent);
+    if (correspondent) next.correspondent = correspondent;
+    const folder = searchText(search.folder);
+    if (folder) next.folder = folder;
+    const type = searchText(search.type);
+    if (type) next.type = type;
     return next;
   },
   component: DocumentsPage,
 });
 
 function DocumentsPage() {
-  const { view, inbox, correspondent } = Route.useSearch();
+  const { view, inbox, correspondent, folder, type } = Route.useSearch();
   const catalog = useQuery({ queryKey: ["catalog"], queryFn: () => fetchCatalog() });
   const saved = catalog.data?.savedViews.find((v) => String(v.id) === view);
-  const correspondentId = correspondent ? Number(correspondent) : NaN;
-  const hasCorrespondent = Number.isFinite(correspondentId) && correspondentId > 0;
+  const correspondentId = positiveId(correspondent);
+  const folderId = positiveId(folder);
+  const documentTypeId = positiveId(type);
+  const folderName = folderId
+    ? catalog.data?.storagePaths.find((path) => path.id === folderId)?.name
+    : undefined;
+  const typeName = documentTypeId
+    ? catalog.data?.documentTypes.find((t) => t.id === documentTypeId)?.name
+    : undefined;
 
   const initialFilter: DocumentFilter = saved
     ? {
@@ -46,16 +65,27 @@ function DocumentsPage() {
       }
     : {
         inboxOnly: inbox || undefined,
-        correspondentId: hasCorrespondent ? correspondentId : undefined,
+        correspondentId,
+        documentTypeId,
+        storagePathId: folderId,
         sort: "created_date",
         sortReverse: true,
       };
 
   const listKey =
-    view ?? (inbox ? "inbox" : hasCorrespondent ? `c-${correspondentId}` : "all");
+    view ??
+    ([
+      inbox ? "inbox" : "",
+      correspondentId ? `c-${correspondentId}` : "",
+      documentTypeId ? `t-${documentTypeId}` : "",
+      folderId ? `f-${folderId}` : "",
+    ]
+      .filter(Boolean)
+      .join("-") ||
+      "all");
 
   return (
-    <AppShell title="Documents">
+    <AppShell title={folderName ?? typeName ?? "Documents"}>
       {view && catalog.isLoading ? (
         <p className="text-sm text-muted">Chargement…</p>
       ) : (

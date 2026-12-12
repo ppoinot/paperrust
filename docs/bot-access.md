@@ -161,6 +161,13 @@ call.
 | `get_file` | `documents:read` | original file bytes, base64, windowed by `offset` and `maxBytes` (max 262144) |
 | `upload_file` | `ingest` | stores a PDF, PNG, or JPEG (`filename`, base64 `data`). Max 8 MiB. Returns `documentId` |
 | `set_labels` | `documents:meta` | sets title, correspondent, type, tags, date, storage path, custom fields by name |
+| `list_folders` | `documents:read` or `documents:meta` | storage-path templates for this account |
+| `upsert_folder` | `documents:meta` | creates or renames a storage-path template |
+| `delete_folder` | `documents:meta` | removes the template. Documents keep the file and lose the link |
+| `list_shares` | `documents:meta` | shares on one document. Link URLs are not repeated |
+| `create_share` | `documents:meta` | account email or a link. The link URL is returned once |
+| `update_share` | `documents:meta` | label, password, or expiry. Does not rotate the link |
+| `revoke_share` | `documents:meta` | revokes the share. The document stays |
 | `consumption_journal` | `diagnostics:read` | last consume/OCR jobs, scrubbed messages |
 | `diagnostics` | `diagnostics:read` | redacted process log (`level` `warn` or `info`) |
 
@@ -177,6 +184,7 @@ manager, and not the process environment.
 ## Refused
 
 Refused: delete, restore, purge, notes, OCR triggers, mail, workflows,
+HTTP share routes (the MCP share tools above are the bot path),
 settings, token management, and any tool outside the token's scopes
 (`isError`, HTTP 200). SVG originals are `file_unavailable`. `initialize`,
 `ping`, and `tools/list` share the read budget and may return HTTP 429.

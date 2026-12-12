@@ -261,6 +261,14 @@ pub async fn ensure_schema(pool: &PgPool) -> anyhow::Result<()> {
             tracing::warn!("add original_bytes: {e2}");
         }
     }
+    for stmt in [
+        "alter table documents add column if not exists rendition_pdf bytea",
+        "alter table documents add column if not exists rendition_at timestamptz",
+    ] {
+        if let Err(e) = sqlx::query(stmt).execute(pool).await {
+            tracing::warn!("word rendition schema: {e}");
+        }
+    }
     sqlx::query(
         r#"create table if not exists document_preview_pages (
             document_id int not null references documents(id) on delete cascade,
@@ -463,6 +471,22 @@ pub async fn load_original_slice(
         },
         unavailable,
     }))
+}
+
+/// PDF exported from a Word file. Empty and non-PDF values are treated as absent.
+pub async fn load_rendition_pdf(pool: &PgPool, id: i32, owner_id: i32) -> sqlx::Result<Option<Vec<u8>>> {
+    let row = sqlx::query(
+        "select rendition_pdf from documents where id = $1 and owner_id = $2",
+    )
+    .bind(id)
+    .bind(owner_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let bytes: Option<Vec<u8>> = row.get("rendition_pdf");
+    Ok(bytes.filter(|b| looks_like_pdf(b)))
 }
 
 pub async fn load_original(pool: &PgPool, id: i32, owner_id: i32) -> sqlx::Result<Option<OriginalDoc>> {

@@ -221,6 +221,85 @@ pub async fn list_paths(pool: &PgPool, owner_id: i32) -> sqlx::Result<Vec<Storag
     .await
 }
 
+const PATH_ROW: &str = "id, name, path, match, matching_algorithm, is_insensitive";
+
+pub async fn get_path(pool: &PgPool, id: i32, owner_id: i32) -> sqlx::Result<Option<StoragePath>> {
+    let sql = format!("select {PATH_ROW} from storage_paths where id = $1 and owner_id = $2");
+    sqlx::query_as::<_, StoragePath>(&sql)
+        .bind(id)
+        .bind(owner_id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn find_path_by_name_ci(
+    pool: &PgPool,
+    name: &str,
+    owner_id: i32,
+) -> sqlx::Result<Option<StoragePath>> {
+    let sql = format!(
+        "select {PATH_ROW} from storage_paths where owner_id = $1 and lower(name) = lower($2) order by id limit 1"
+    );
+    sqlx::query_as::<_, StoragePath>(&sql)
+        .bind(owner_id)
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn insert_path(
+    pool: &PgPool,
+    owner_id: i32,
+    name: &str,
+    path: &str,
+    match_text: &str,
+    matching_algorithm: &str,
+) -> sqlx::Result<StoragePath> {
+    let sql = format!(
+        "insert into storage_paths (owner_id, name, path, match, matching_algorithm) values ($1,$2,$3,$4,$5) returning {PATH_ROW}"
+    );
+    sqlx::query_as::<_, StoragePath>(&sql)
+        .bind(owner_id)
+        .bind(name)
+        .bind(path)
+        .bind(match_text)
+        .bind(matching_algorithm)
+        .fetch_one(pool)
+        .await
+}
+
+pub async fn update_path(
+    pool: &PgPool,
+    owner_id: i32,
+    id: i32,
+    name: &str,
+    path: &str,
+    match_text: &str,
+    matching_algorithm: &str,
+) -> sqlx::Result<Option<StoragePath>> {
+    let sql = format!(
+        "update storage_paths set name=$1, path=$2, match=$3, matching_algorithm=$4 where id=$5 and owner_id=$6 returning {PATH_ROW}"
+    );
+    sqlx::query_as::<_, StoragePath>(&sql)
+        .bind(name)
+        .bind(path)
+        .bind(match_text)
+        .bind(matching_algorithm)
+        .bind(id)
+        .bind(owner_id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn delete_path(pool: &PgPool, owner_id: i32, id: i32) -> sqlx::Result<u64> {
+    let res = sqlx::query("delete from storage_paths where id = $1 and owner_id = $2")
+        .bind(id)
+        .bind(owner_id)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected())
+}
+
 pub async fn list_custom_fields(pool: &PgPool, owner_id: i32) -> sqlx::Result<Vec<CustomField>> {
     let rows = sqlx::query("select id, name, data_type from custom_fields where owner_id = $1 order by name")
         .bind(owner_id)
@@ -585,7 +664,8 @@ pub async fn get_document(pool: &PgPool, id: i32, owner_id: i32) -> sqlx::Result
       d.modified_at::text as modified_at, d.asn, d.mime_type, d.original_filename,
       d.page_count, d.language, d.ocr_status, d.ocr_provider, d.thumbnail_svg,
       d.file_size, d.summary, d.file_data,
-      (d.original_bytes is not null and octet_length(d.original_bytes) > 0) as has_original
+      (d.original_bytes is not null and octet_length(d.original_bytes) > 0) as has_original,
+      (d.rendition_pdf is not null and octet_length(d.rendition_pdf) > 0) as has_rendition
     from documents d
     left join correspondents c on c.id = d.correspondent_id and c.owner_id = d.owner_id
     left join document_types dt on dt.id = d.document_type_id and dt.owner_id = d.owner_id
@@ -680,9 +760,11 @@ pub async fn get_document(pool: &PgPool, id: i32, owner_id: i32) -> sqlx::Result
         item,
         file_data,
         has_original: row.has_original,
+        has_rendition: row.has_rendition,
         notes,
         custom_values: custom,
         history,
+        access: "owner".into(),
     }))
 }
 
@@ -712,6 +794,7 @@ struct DocRowFull {
     summary: Option<String>,
     file_data: Option<String>,
     has_original: bool,
+    has_rendition: bool,
 }
 
 pub async fn get_dashboard(pool: &PgPool, owner_id: i32) -> sqlx::Result<DashboardStats> {
@@ -773,17 +856,19 @@ pub async fn get_dashboard(pool: &PgPool, owner_id: i32) -> sqlx::Result<Dashboa
     })
     .collect();
     let by_type = sqlx::query(
-        r#"select coalesce(dt.name, 'Sans type') as name, count(*)::int as count
+        r#"select dt.id as id, coalesce(dt.name, 'Sans type') as name, count(*)::int as count
            from documents d
            left join document_types dt on dt.id = d.document_type_id
            where d.owner_id = $1 and d.deleted_at is null
-           group by 1 order by 2 desc"#,
+           group by dt.id, dt.name
+           order by count desc"#,
     )
     .bind(owner_id)
     .fetch_all(pool)
     .await?
     .into_iter()
     .map(|r| TypeCount {
+        id: r.get("id"),
         name: r.get("name"),
         count: r.get("count"),
     })

@@ -27,8 +27,20 @@ export function Badge({
 }) {
   let style: CSSProperties | undefined;
   if (color) {
+    const dark =
+      typeof document !== "undefined" &&
+      document.documentElement.classList.contains("dark");
     if (variant === "solid") {
-      style = { background: color, color: contrastFg(color), boxShadow: "none" };
+      if (dark) {
+        // Soft tint in dark mode — solid pastels read as glare on dark surfaces
+        style = {
+          background: `color-mix(in oklab, ${color} 26%, transparent)`,
+          color: `color-mix(in oklab, ${color} 75%, #f0ebe3)`,
+          boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${color} 32%, transparent)`,
+        };
+      } else {
+        style = { background: color, color: contrastFg(color), boxShadow: "none" };
+      }
     } else if (variant === "outline") {
       style = {
         background: `${color}1a`,

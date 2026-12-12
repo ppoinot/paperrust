@@ -59,7 +59,7 @@ describe("paperless-import HTTPS URL", () => {
   });
 });
 
-describe("paperless-import FR copy (any public HTTPS)", () => {
+describe("paperless-import FR copy (Empereur / any public HTTPS)", () => {
   const copy = [
     PAPERLESS_IMPORT_SECTION_HELP,
     PAPERLESS_IMPORT_SECTION_HINT,

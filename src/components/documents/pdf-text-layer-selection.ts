@@ -7,7 +7,7 @@
  * (FOUCAULT) while the highlight can still look like FOUCAULT KEVIN. A copy
  * rebuild from that collapsed range yields an incomplete clipboard.
  *
- * Fix (aligned with TextLayerBuilder):
+ * Fix (aligned with TextLayerBuilder + Ely):
  * 1) Keep `.selecting` + endOfContent bridging while a non-collapsed selection
  *    still intersects the textLayer (do not tear down on pointerup solely).
  * 2) On pointerup, expand the DOM range to every span under the drag rect and

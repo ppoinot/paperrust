@@ -1,6 +1,6 @@
 import { Link, useRouter, useRouterState } from "@tanstack/react-router";
 import { Trash2 } from "lucide-react";
-import { BrandMark } from "./brand-mark";
+import { BrandMark, BRAND_MARK_SIZE } from "./brand-mark";
 import { AUTOMATION, MANAGE, NAV } from "./nav-config";
 import { logoutOidc as logout } from "@/lib/auth/oidc";
 import { useSessionIdentity } from "@/lib/auth/session-identity";
@@ -155,9 +155,7 @@ export function SidebarNav({
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-2.5 px-4 pt-5 pb-4">
-        <div className="flex size-8 items-center justify-center rounded-md bg-primary-fg/10 text-primary-fg">
-          <BrandMark className="size-6" />
-        </div>
+        <BrandMark className={BRAND_MARK_SIZE} />
         <div>
           <p className="font-display text-lg leading-none text-sidebar-fg">Paperrust</p>
           <p className="mt-0.5 text-[11px] tracking-wide text-sidebar-muted uppercase">Archive</p>
@@ -209,7 +207,7 @@ export function SidebarNav({
       </nav>
       <div className="border-t border-white/8 px-4 py-3 text-[11px] text-sidebar-muted">
         <IdentityFooter />
-        <p className="mt-1.5">OCR LLM · Postgres</p>
+        <p className="mt-1.5">OCR local · Postgres</p>
       </div>
     </div>
   );

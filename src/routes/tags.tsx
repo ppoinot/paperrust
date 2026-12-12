@@ -29,7 +29,7 @@ function TagsPage() {
         data: {
           id: currentId,
           name: draft.name,
-          color: draft.color ?? "#57534e",
+          color: draft.color ?? "#C9A45C",
           isInboxTag: Boolean(draft.isInboxTag),
           match: draft.match,
           matchingAlgorithm: draft.matchingAlgorithm,

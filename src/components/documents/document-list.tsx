@@ -33,6 +33,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { bulkUpdateDocuments, fetchCatalog, fetchDocuments, upsertView } from "@/lib/paperless/actions";
+import { folderTree } from "@/lib/paperless/folder-tree";
 import { isAuthRequired } from "@/lib/auth/auth-required";
 import { asnLabel, dedupeTagsByName, formatDate, ocrStatusLabel, sortTagsForGrid } from "@/lib/paperless/format";
 import type { DocumentFilter } from "@/lib/paperless/types";
@@ -98,6 +99,13 @@ export function DocumentList({ initialFilter }: { initialFilter?: DocumentFilter
   );
   const correspondents = catalog.data?.correspondents ?? [];
   const types = catalog.data?.documentTypes ?? [];
+  const folders = useMemo(
+    () =>
+      folderTree(catalog.data?.storagePaths ?? []).flatMap((row) =>
+        row.kind === "folder" ? [row.item] : [],
+      ),
+    [catalog.data?.storagePaths],
+  );
 
   const activeTag = useMemo(
     () => tags.filter((t) => filter.tagIds?.includes(t.id)),
@@ -155,6 +163,24 @@ export function DocumentList({ initialFilter }: { initialFilter?: DocumentFilter
             {types.map((t) => (
               <SelectItem key={t.id} value={String(t.id)}>
                 {t.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
+          value={filter.storagePathId ? String(filter.storagePathId) : "all"}
+          onValueChange={(v) =>
+            setFilter({ ...filter, storagePathId: v === "all" ? undefined : Number(v) })
+          }
+        >
+          <SelectTrigger className="lg:w-64">
+            <SelectValue placeholder="Dossier" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Tous les dossiers</SelectItem>
+            {folders.map((path) => (
+              <SelectItem key={path.id} value={String(path.id)}>
+                {path.name}
               </SelectItem>
             ))}
           </SelectContent>

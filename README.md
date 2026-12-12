@@ -14,9 +14,12 @@ The browser app can be installed (web app manifest, service worker that does not
 
 - Dashboard with upload, counts, and monthly intake
 - Document library, full-text search, inbox, and trash with a retention delay
-- In-browser PDF viewing with a selectable text layer, and server-side page previews
+- In-browser PDF viewing. When the server has read the page, selection follows those word rectangles. Otherwise the PDF text layer is used. Server-side page previews stay
 - Notes on each document
 - Correspondents, tags, document types, custom fields, and storage paths
+- Folder view for storage paths whose names contain slashes
+- Read-only share of one document with another account, or with a link (`/s/<token>`, optional password). See [docs/shares.md](docs/shares.md)
+- Appearance themes, and a dashboard that stays usable on a phone (menu and file drop)
 - Saved views, and workflows that apply tags from document content
 - Activity log
 
@@ -25,6 +28,7 @@ The browser app can be installed (web app manifest, service worker that does not
 - Drop many files. They queue and upload one at a time, under a 100 MB request cap
 - SHA-256 duplicate skip. A file already in the archive is not stored again. A copy that only exists in the trash does not count
 - Optical character recognition through a language-model provider you configure
+- Word rectangles for a PDF, read on the server with PdfCraft and French Tesseract when `fra` is installed. The image goes to the model only when no words were read
 
 ### Edit and bring documents in
 
@@ -40,7 +44,7 @@ People sign in with OpenID Connect. Machines use a `pr_…` token, shown once an
 
 - `ingest` deposits a file
 - `documents:read` searches and reads that account's documents, including the original file
-- `documents:meta` changes the title, correspondent, type, tags, date, storage path, and custom fields
+- `documents:meta` changes the title, correspondent, type, tags, date, storage path, and custom fields, and can manage folders and document shares
 - `diagnostics:read` reads recent consume jobs and a redacted process log
 
 Calls, page size, and rate limits are in [docs/bot-access.md](docs/bot-access.md).
@@ -49,7 +53,7 @@ Calls, page size, and rate limits are in [docs/bot-access.md](docs/bot-access.md
 
 Optional. A public OAuth client (PKCE, empty client secret) at `{origin}/api/mcp`. Set `PAPERRUST_PUBLIC_URL`, or the first `https` origin in `PAPERRUST_PUBLIC_URLS`, and set both `PAPERRUST_MCP_BEARER` and `PAPERRUST_MCP_API_TOKEN`. Discovery responds 404 until an origin is set.
 
-Tools follow the token's scopes: `whoami`, `search_documents`, `get_document`, `get_page_text`, `get_file` (original bytes, base64, windows of at most 256 KiB), `upload_file` (PDF, PNG, or JPEG, at most 8 MiB), `set_labels`, `consumption_journal`, and `diagnostics`.
+Tools follow the token's scopes: `whoami`, `search_documents`, `get_document`, `get_page_text`, `get_file` (original bytes, base64, windows of at most 256 KiB), `upload_file` (PDF, PNG, JPEG, or Word, at most 8 MiB), `set_labels`, `list_folders`, `upsert_folder`, `delete_folder`, `list_shares`, `create_share`, `update_share`, `revoke_share`, `consumption_journal`, and `diagnostics`. A share link URL is returned only when the share is created.
 
 Allowed redirects are the Grok and Cursor connector callbacks, and HTTP loopback `/callback`. The setup table is in [docs/bot-access.md](docs/bot-access.md).
 

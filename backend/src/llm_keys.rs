@@ -17,7 +17,7 @@ use sqlx::{PgPool, Row};
 /// Key-storage allowlist (settings). Includes legacy kimi/mistral slots.
 pub const PROVIDERS: &[&str] = &["xai", "openai", "anthropic", "kimi", "mistral", "selfhosted"];
 
-/// OCR consume / re-OCR allowlist — dedicated endpoints only.
+/// SYN-72: OCR consume / re-OCR allowlist — dedicated endpoints only.
 /// kimi/mistral have no wired endpoints; refusing avoids the OpenAI-compat
 /// `else` path sending their keys to x.ai.
 pub const CONSUME_PROVIDERS: &[&str] = &["xai", "openai", "anthropic", "selfhosted"];
@@ -32,7 +32,7 @@ pub fn normalize_provider(p: &str) -> Option<&'static str> {
     PROVIDERS.iter().copied().find(|x| *x == t)
 }
 
-/// Providers with a real OCR HTTP path.
+/// Providers with a real OCR HTTP path (SYN-72).
 pub fn normalize_consume_provider(p: &str) -> Option<&'static str> {
     let t = p.trim().to_ascii_lowercase();
     CONSUME_PROVIDERS.iter().copied().find(|x| *x == t)
@@ -76,7 +76,7 @@ pub async fn ensure_schema(pool: &PgPool) -> anyhow::Result<()> {
         tracing::warn!("llm_keys legacy migrate: {e}");
     }
 
-    // scrub legacy rich `hint` values so list APIs cannot leak them.
+    // SYN-52: scrub legacy rich `hint` values so list APIs cannot leak them.
     if let Err(e) = sqlx::query("update user_llm_keys set hint = '' where hint <> ''")
         .execute(pool)
         .await
@@ -84,7 +84,7 @@ pub async fn ensure_schema(pool: &PgPool) -> anyhow::Result<()> {
         tracing::warn!("llm_keys hint scrub: {e}");
     }
 
-    // only persist env Vision keys to bootstrap user (id=1) when explicitly
+    // SYN-50: only persist env Vision keys to bootstrap user (id=1) when explicitly
     // opted in. Without PAPERRUST_LLM_ENV_FALLBACK=1, never write org keys into the DB
     // (clear_key must survive restarts).
     if std::env::var("PAPERRUST_LLM_ENV_FALLBACK").ok().as_deref() == Some("1") {
@@ -240,7 +240,7 @@ fn encrypt(plain: &str, user_id: i32, provider: &str) -> anyhow::Result<Vec<u8>>
     Ok(out)
 }
 
-/// AES-GCM only. XOR is confined to `migrate_legacy_ciphertexts`.
+/// AES-GCM only (SYN-24 / SYN-51). XOR is confined to `migrate_legacy_ciphertexts`.
 /// AAD-bound decrypt only — empty-AAD legacy blobs fail closed.
 fn decrypt_aes(cipher: &[u8], user_id: i32, provider: &str) -> Option<String> {
     if !cipher.starts_with(V2_MAGIC) {
@@ -304,7 +304,7 @@ async fn migrate_legacy_ciphertexts(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// never persist or return rich key hints — use `has_key` instead.
+/// SYN-52: never persist or return rich key hints — use `has_key` instead.
 pub fn mask_key(_raw: &str) -> String {
     String::new()
 }
@@ -318,7 +318,7 @@ pub struct LlmKeyStatus {
 }
 
 pub async fn list_statuses(pool: &PgPool, user_id: i32) -> sqlx::Result<Vec<LlmKeyStatus>> {
-    // never SELECT/return `hint` — presence only (`has_key`). Legacy rich
+    // SYN-52: never SELECT/return `hint` — presence only (`has_key`). Legacy rich
     // hints are scrubbed in `ensure_schema` and ignored here even if still present.
     let rows = sqlx::query("select provider from user_llm_keys where user_id = $1")
         .bind(user_id)
@@ -355,7 +355,7 @@ pub async fn get_decrypted(pool: &PgPool, user_id: i32, provider: &str) -> sqlx:
         return Ok(None);
     };
     let cipher: Vec<u8> = row.get("ciphertext");
-    // Runtime is AES-only. Legacy XOR must already have been migrated at boot.
+    // Runtime is AES-only (SYN-24). Legacy XOR must already have been migrated at boot.
     let Some(plain) = decrypt_aes(&cipher, user_id, p) else {
         if !cipher.starts_with(V2_MAGIC) {
             tracing::warn!(
@@ -378,7 +378,7 @@ pub async fn upsert_key(pool: &PgPool, user_id: i32, provider: &str, api_key: &s
     if key.len() > 512 {
         anyhow::bail!("clé trop longue");
     }
-    let hint = mask_key(key); // always empty — rely on has_key
+    let hint = mask_key(key); // SYN-52: always empty — rely on has_key
     let cipher = encrypt(key, user_id, p)?;
     sqlx::query(
         r#"insert into user_llm_keys (user_id, provider, ciphertext, hint, updated_at)
@@ -464,7 +464,7 @@ mod syn52_hint_tests {
             masked: mask_key("xai-legacy-hint-would-have-leaked"),
         };
         assert!(s.has_key);
-        assert!(s.masked.is_empty(), "masked must stay empty");
+        assert!(s.masked.is_empty(), "masked must stay empty (SYN-52)");
         let json = serde_json::to_value(&s).expect("serialize");
         assert_eq!(json["hasKey"], true);
         assert_eq!(json["masked"], "");

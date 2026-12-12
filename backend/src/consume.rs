@@ -4,7 +4,7 @@ use crate::matching::{match_entity_pre, normalize};
 use crate::models::*;
 use crate::ocr::{
     fallback_ocr, filter_llm_tags, is_ocr_noise_tag, may_ensure_ocr_tag, names_eq_ci,
-    owner_tag_allowlist, resolve_key, run_llm_ocr, OcrResult,
+    owner_tag_allowlist, resolve_key, run_llm_classify_text, run_llm_ocr, OcrResult,
 };
 use crate::paper::{render_paper_svg, PaperSpec};
 use crate::queries::{allocate_asn, list_correspondents, list_paths, list_tags, list_types, log_audit};
@@ -325,6 +325,21 @@ async fn apply_workflows(
 }
 
 
+pub async fn load_ocr_language(pool: &PgPool, owner_id: i32) -> String {
+    let language: Option<String> = sqlx::query_scalar(
+        "select nullif(trim(ocr_language), '') from user_settings where user_id = $1",
+    )
+    .bind(owner_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    match language {
+        Some(value) if !value.is_empty() => value,
+        _ => "fr".into(),
+    }
+}
+
 pub async fn load_ocr_provider(pool: &PgPool, owner_id: i32) -> String {
     let p: Option<String> = sqlx::query_scalar(
         "select nullif(trim(ocr_provider), '') from user_settings where user_id = $1",
@@ -367,11 +382,11 @@ pub async fn replace_document_pdf(
     };
     let checksum = content_checksum(&raw);
     // M1 (Syn RO !36): keep the previous PDF before overwriting it, so an
-    // unwanted/malicious Stirling commit is recoverable.
+    // unwanted commit is recoverable.
     let saved = sqlx::query(
         r#"insert into document_previous_versions
              (document_id, owner_id, original_bytes, original_filename, mime_type, reason)
-           select id, owner_id, original_bytes, original_filename, mime_type, 'stirling_replace'
+           select id, owner_id, original_bytes, original_filename, mime_type, 'pdf_replace'
            from documents
            where id = $1 and owner_id = $2 and deleted_at is null
              and original_bytes is not null"#,
@@ -412,7 +427,7 @@ pub async fn replace_document_pdf(
         pool,
         document_id,
         "file_replaced",
-        Some("PDF remplacé (Stirling)"),
+        Some("PDF remplacé"),
     )
     .await?;
     let provider = load_ocr_provider(pool, owner_id).await;
@@ -433,17 +448,6 @@ pub async fn replace_document_pdf(
 
 const WORD_STORED_SUMMARY: &str =
     "Document Word enregistré. L'aperçu et l'OCR suivent l'ouverture dans l'éditeur.";
-
-/// Columns used by a Word original and the PDF WordCraft exports beside it.
-pub async fn ensure_word_rendition_schema(pool: &PgPool) -> anyhow::Result<()> {
-    sqlx::query("alter table documents add column if not exists rendition_pdf bytea")
-        .execute(pool)
-        .await?;
-    sqlx::query("alter table documents add column if not exists rendition_at timestamptz")
-        .execute(pool)
-        .await?;
-    Ok(())
-}
 
 /// Replace the Word original. The previous rendition is dropped. OCR waits for the next PDF export.
 pub async fn replace_word_original(
@@ -522,9 +526,7 @@ pub async fn replace_word_original(
     Ok(())
 }
 
-/// Store the PDF WordCraft exported. The Word original and its checksum stay.
-/// Preview pages come from this PDF. OCR is not run here: `re_ocr_document`
-/// reads `original_bytes`, which is still the word-processor file.
+/// Store the PDF WordCraft exported. Does not change original_bytes or the checksum.
 pub async fn store_word_rendition(
     pool: &PgPool,
     document_id: i32,
@@ -569,7 +571,7 @@ pub async fn store_word_rendition(
             rendition_pdf = $1,
             rendition_at = now(),
             ocr_status = 'pending',
-            summary = 'Export PDF enregistré. L''aperçu suit ce PDF.',
+            summary = 'Export PDF enregistré — OCR en cours',
             modified_at = now()
           where id = $2 and owner_id = $3 and deleted_at is null"#,
     )
@@ -606,6 +608,23 @@ pub async fn store_word_rendition(
         .await;
     } else if let Err(e) = crate::preview::store_pages(pool, document_id, owner_id, &pages).await {
         tracing::warn!("store word rendition pages: {e}");
+    } else {
+        let provider = load_ocr_provider(pool, owner_id).await;
+        if let Err(e) = re_ocr_document(
+            pool,
+            crate::models::OcrInput {
+                id: document_id,
+                provider,
+                api_key: None,
+                data_base64: None,
+                mime_type: Some("application/pdf".into()),
+            },
+            owner_id,
+        )
+        .await
+        {
+            tracing::warn!(error = %e, "word rendition ocr failed");
+        }
     }
     log_audit(
         pool,
@@ -615,6 +634,109 @@ pub async fn store_word_rendition(
     )
     .await?;
     Ok(())
+}
+
+const PDFCRAFT_READ_SECS: u64 = 180;
+const PDFCRAFT_PROVIDER: &str = "pdfcraft";
+
+fn read_error(err: crate::pdfcraft_read::ReadError) -> anyhow::Error {
+    match err {
+        crate::pdfcraft_read::ReadError::FrenchUnavailable => {
+            anyhow::anyhow!("pdfcraft_language_unavailable")
+        }
+        crate::pdfcraft_read::ReadError::Failed(message) => anyhow::anyhow!(message),
+    }
+}
+
+fn local_has_text(outcome: &crate::pdfcraft_read::ReadOutcome) -> bool {
+    !outcome.text.trim().is_empty() || outcome.pages.iter().any(|page| !page.words.is_empty())
+}
+
+/// Read words with PdfCraft. `None` means the caller keeps the image path:
+/// the language pack is missing, the file could not be read, or no word came out.
+async fn read_pdf_local(bytes: &[u8], language: &str) -> Option<crate::pdfcraft_read::ReadOutcome> {
+    let owned = bytes.to_vec();
+    let language = language.to_string();
+    match crate::limits::run_heavy_blocking(std::time::Duration::from_secs(PDFCRAFT_READ_SECS), move || {
+        crate::pdfcraft_read::read_pdf(&owned, &language).map_err(read_error)
+    })
+    .await
+    {
+        Ok(outcome) if local_has_text(&outcome) => Some(outcome),
+        Ok(_) => {
+            tracing::info!("pdfcraft read produced no words");
+            None
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %crate::ocr::redact_for_log(&err.to_string()),
+                "pdfcraft read skipped"
+            );
+            None
+        }
+    }
+}
+
+/// The model proposes the fiche from text already read. It never receives a page image.
+/// On failure the extracted text stays, and the fiche is left unproposed.
+async fn fiche_from_text(
+    provider: &str,
+    api_key: &str,
+    filename: &str,
+    extracted: &str,
+    base_url: Option<&str>,
+    allowlist: &[String],
+    owner_id: i32,
+    can_call: bool,
+) -> (OcrResult, bool) {
+    let mut ocr = fallback_ocr(filename);
+    ocr.content = extracted.to_string();
+    if !can_call {
+        ocr.summary = "Le texte est lu. La fiche n'a pas été proposée.".into();
+        ocr.tags = vec!["Inbox".into()];
+        return (ocr, false);
+    }
+    match run_llm_classify_text(
+        provider,
+        api_key,
+        filename,
+        extracted,
+        base_url,
+        allowlist,
+        owner_id,
+    )
+    .await
+    {
+        Ok(mut proposed) => {
+            proposed.content = extracted.to_string();
+            (proposed, true)
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %crate::ocr::redact_for_log(&err.to_string()),
+                "pdfcraft fiche failed"
+            );
+            ocr.summary = "Le texte est lu. La fiche n'a pas pu être proposée.".into();
+            ocr.tags = vec!["Inbox".into()];
+            (ocr, false)
+        }
+    }
+}
+
+async fn snapshot_pdfcraft_bytes(pool: &PgPool, document_id: i32, owner_id: i32) -> anyhow::Result<u64> {
+    let saved = sqlx::query(
+        r#"insert into document_previous_versions
+             (document_id, owner_id, original_bytes, original_filename, mime_type, reason)
+           select id, owner_id, original_bytes, original_filename, mime_type, 'pdfcraft_ocr'
+           from documents
+           where id = $1 and owner_id = $2 and deleted_at is null
+             and original_bytes is not null"#,
+    )
+    .bind(document_id)
+    .bind(owner_id)
+    .execute(pool)
+    .await?;
+    Ok(saved.rows_affected())
 }
 
 async fn load_ocr_base_url(pool: &PgPool, owner_id: i32) -> Option<String> {
@@ -898,9 +1020,7 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
     }
     // Browsers often send application/octet-stream; sniff magic so mime + /file stay honest.
     let word_kind = crate::word_files::classify(&raw, &input.filename);
-    if let Some(kind) = word_kind {
-        input.mime_type = crate::word_files::mime_for(kind).into();
-    } else {
+    {
         let m = input.mime_type.to_ascii_lowercase();
         let sniff = m.is_empty()
             || m == "application/octet-stream"
@@ -918,13 +1038,16 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
             if sniff || !m.starts_with("image/") {
                 input.mime_type = "image/jpeg".into();
             }
+        } else if let Some(kind) = word_kind {
+            input.mime_type = crate::word_files::mime_for(kind).to_string();
         }
     }
-    // Magic allowlist: PDF, PNG, JPEG, or a classified Word file.
-    if word_kind.is_none() {
+    // Magic allowlist — PDF, PNG, JPEG, or a real word-processor package.
+    {
         let ok = raw.starts_with(b"%PDF")
             || crate::preview::looks_like_png(raw.as_ref())
-            || crate::preview::looks_like_jpeg(raw.as_ref());
+            || crate::preview::looks_like_jpeg(raw.as_ref())
+            || word_kind.is_some();
         if !ok {
             anyhow::bail!("Type de fichier non supporté (PDF, PNG, JPEG ou document Word).");
         }
@@ -932,15 +1055,17 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
         let allowed = m == "application/pdf"
             || m == "image/png"
             || m == "image/jpeg"
-            || m == "image/jpg";
+            || m == "image/jpg"
+            || crate::word_files::is_word_mime(&m);
         if !allowed {
-            // Force mime from magic when client lied.
             if raw.starts_with(b"%PDF") {
                 input.mime_type = "application/pdf".into();
             } else if crate::preview::looks_like_png(raw.as_ref()) {
                 input.mime_type = "image/png".into();
-            } else {
+            } else if crate::preview::looks_like_jpeg(raw.as_ref()) {
                 input.mime_type = "image/jpeg".into();
+            } else if let Some(kind) = word_kind {
+                input.mime_type = crate::word_files::mime_for(kind).to_string();
             }
         }
     }
@@ -957,10 +1082,16 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
             duplicate: true,
         });
     }
+    let job_message = if word_kind.is_some() {
+        "Import en cours"
+    } else {
+        "OCR en cours"
+    };
     let job_id: i32 = sqlx::query_scalar(
-        "insert into consume_jobs (filename, status, message, owner_id) values ($1,'processing','OCR en cours',$2) returning id",
+        "insert into consume_jobs (filename, status, message, owner_id) values ($1,'processing',$2,$3) returning id",
     )
     .bind(&input.filename)
+    .bind(job_message)
     .bind(owner_id)
     .fetch_one(pool)
     .await?;
@@ -1008,10 +1139,12 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
     };
 
     // SYN-48: Arc avoids a full raw clone for PDFium; semaphore bounds concurrency.
-    // A Word file is not a PDF. Preview and OCR wait for the exported rendition.
-    let raw = std::sync::Arc::<[u8]>::from(raw.into_boxed_slice());
+    // `mut` so a PdfCraft text layer can replace the stored bytes. The checksum
+    // above stays the uploaded file, so the same scan still dedupes.
+    let mut raw = std::sync::Arc::<[u8]>::from(raw.into_boxed_slice());
     let mime_for_preview = input.mime_type.clone();
     let raw_for_preview = std::sync::Arc::clone(&raw);
+    // A Word file is not a PDF. Preview and OCR wait for the exported rendition.
     let rendered_pages = if word_kind.is_some() {
         None
     } else {
@@ -1029,9 +1162,9 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
         }
     };
     if let Some(pages) = rendered_pages.as_ref() {
-        tracing::info!("consume preview: {} page(s) for {}", pages.len(), input.filename);
+        tracing::info!(owner_id, pages = pages.len(), filename = %input.filename, "consume preview");
     } else {
-        tracing::info!("consume preview skipped (no raster) for {}", input.filename);
+        tracing::info!(owner_id, filename = %input.filename, "consume preview skipped (no raster)");
     }
 
     // JPEG pages only — never send paper SVG or image/svg+xml to Grok.
@@ -1047,11 +1180,45 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
         .collect();
     let ocr_allowlist = owner_tag_allowlist(owner_tag_names.iter().map(String::as_str));
 
+    let mut page_words: Vec<crate::pdfcraft_read::PageWords> = Vec::new();
+    let mut read_locally = false;
     if word_kind.is_some() {
         ocr.content = String::new();
         ocr.tags = vec!["Inbox".into()];
         ocr.summary = WORD_STORED_SUMMARY.into();
-    } else if !skip && can_call && can_vision {
+    } else if !skip && (input.mime_type == "application/pdf" || crate::preview::looks_like_pdf(raw.as_ref())) {
+        let language = load_ocr_language(pool, owner_id).await;
+        if let Some(outcome) = read_pdf_local(raw.as_ref(), &language).await {
+            let extracted = outcome.text.clone();
+            if outcome.changed {
+                raw = std::sync::Arc::<[u8]>::from(outcome.bytes.into_boxed_slice());
+            }
+            page_words = outcome.pages;
+            let (fiche, _classified) = fiche_from_text(
+                &input.provider,
+                key.as_deref().unwrap_or(""),
+                &input.filename,
+                &extracted,
+                base_url.as_deref(),
+                &ocr_allowlist,
+                owner_id,
+                can_call,
+            )
+            .await;
+            ocr = fiche;
+            if let Some(title) = input
+                .title_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+            {
+                ocr.title = title.to_string();
+            }
+            read_locally = true;
+        }
+    }
+
+    if word_kind.is_none() && !read_locally && !skip && can_call && can_vision {
         match run_llm_ocr(
             &input.provider,
             key.as_deref().unwrap_or(""),
@@ -1059,6 +1226,7 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
             &rendered_pages,
             base_url.as_deref(),
             &ocr_allowlist,
+            owner_id,
         )
         .await
         {
@@ -1074,7 +1242,7 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
                 ocr.tags = vec!["Inbox".into()];
             }
         }
-    } else if !can_vision {
+    } else if word_kind.is_none() && !read_locally && !can_vision {
         ocr.content = String::new();
         ocr.tags = vec!["Inbox".into()];
         ocr.summary = if input.mime_type.starts_with("image/") {
@@ -1083,7 +1251,7 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
         } else {
             "Prévisualisation PDF : lancez l'OCR (Vision) depuis la fiche après rendu.".into()
         };
-    } else {
+    } else if word_kind.is_none() && !read_locally {
         // No LLM key (or skip_ocr): keep fallback OCR (filename title) + Inbox.
         // This is not a failure — upload must succeed in the UI.
         ocr.tags = vec!["Inbox".into()];
@@ -1128,7 +1296,7 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
         }
     };
     let footer = format!("ASN {asn}  ·  {}", input.filename);
-    let stamp = if used_llm { "OCR" } else { "IMPORT" };
+    let stamp = if used_llm || read_locally { "OCR" } else { "IMPORT" };
     let kicker = ocr.document_type.clone().unwrap_or_else(|| "Document".into());
     let corr_s = ocr.correspondent.clone().unwrap_or_else(|| "Inconnu".into());
     let thumbnail = if input.mime_type.starts_with("image/") && input.mime_type != "image/svg+xml" {
@@ -1164,8 +1332,8 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
     } else {
         None
     };
-    let page_count = rendered_pages.len().max(1) as i32;
-    let ocr_status = if used_llm {
+    let page_count = rendered_pages.len().max(page_words.len()).max(1) as i32;
+    let ocr_status = if read_locally || used_llm {
         "done"
     } else if error.is_some() {
         "failed"
@@ -1174,7 +1342,13 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
     } else {
         "pending"
     };
-    let ocr_provider: Option<&str> = if used_llm { Some(&input.provider) } else { None };
+    let ocr_provider: Option<&str> = if read_locally {
+        Some(PDFCRAFT_PROVIDER)
+    } else if used_llm {
+        Some(input.provider.as_str())
+    } else {
+        None
+    };
     let document_id: i32 = match sqlx::query_scalar(
         r#"insert into documents (
       title, content, created_date, asn, checksum, mime_type, original_filename,
@@ -1199,7 +1373,7 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
     .bind(&file_data)
     .bind(raw.len() as i32)
     .bind(&ocr.summary)
-    .bind(raw.as_ref()) // original_bytes: raw PDF/PNG/JPEG bytes, never the paper SVG / data-URL
+    .bind(raw.as_ref()) // stored bytes; checksum above is still the upload
     .bind(owner_id)
     .fetch_one(&mut *tx)
     .await
@@ -1226,9 +1400,16 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
             tracing::warn!("store preview pages: {e}");
         }
     }
+    if read_locally && !page_words.is_empty() {
+        if let Err(e) = crate::pdfcraft_read::store_page_words(pool, document_id, &page_words).await {
+            tracing::warn!(error = %e, "store page words");
+        }
+    }
 
     auto_classify(pool, document_id, &ocr.content, &ocr, owner_id).await?;
-    let detail = if used_llm {
+    let detail = if read_locally {
+        format!("Lecture PdfCraft · {}", input.filename)
+    } else if used_llm {
         format!("OCR {} · {}", input.provider, input.filename)
     } else {
         format!(
@@ -1253,6 +1434,102 @@ pub async fn consume_document(pool: &PgPool, mut input: ConsumeInput, owner_id: 
         error,
         duplicate: false,
     })
+}
+
+async fn finish_pdfcraft_reread(
+    pool: &PgPool,
+    opts: &OcrInput,
+    owner_id: i32,
+    outcome: crate::pdfcraft_read::ReadOutcome,
+    filename: &str,
+) -> anyhow::Result<serde_json::Value> {
+    if outcome.changed {
+        let saved = snapshot_pdfcraft_bytes(pool, opts.id, owner_id).await?;
+        if saved == 0 {
+            anyhow::bail!("document introuvable");
+        }
+        let updated = sqlx::query(
+            r#"update documents set original_bytes = $1, file_size = $2, modified_at = now()
+               where id = $3 and owner_id = $4 and deleted_at is null"#,
+        )
+        .bind(&outcome.bytes)
+        .bind(outcome.bytes.len() as i32)
+        .bind(opts.id)
+        .bind(owner_id)
+        .execute(pool)
+        .await?;
+        if updated.rows_affected() == 0 {
+            anyhow::bail!("document introuvable");
+        }
+    }
+    crate::pdfcraft_read::store_page_words(pool, opts.id, &outcome.pages).await?;
+
+    let user_key = crate::llm_keys::get_decrypted(pool, owner_id, &opts.provider)
+        .await
+        .ok()
+        .flatten();
+    let key = resolve_key(&opts.provider, user_key.as_deref(), opts.api_key.as_deref());
+    let base_url = load_ocr_base_url(pool, owner_id).await;
+    let can_call = if opts.provider == "selfhosted" {
+        base_url.as_deref().is_some_and(|url| !url.trim().is_empty())
+    } else {
+        key.is_some()
+    };
+    let owner_tag_names: Vec<String> = list_tags(pool, owner_id)
+        .await?
+        .into_iter()
+        .map(|tag| tag.name)
+        .collect();
+    let allow = owner_tag_allowlist(owner_tag_names.iter().map(String::as_str));
+    let (ocr, classified) = fiche_from_text(
+        &opts.provider,
+        key.as_deref().unwrap_or(""),
+        filename,
+        &outcome.text,
+        base_url.as_deref(),
+        &allow,
+        owner_id,
+        can_call,
+    )
+    .await;
+    let page_count = outcome.pages.len().max(1) as i32;
+    if classified {
+        sqlx::query(
+            r#"update documents set title = $1, content = $2, created_date = coalesce($3::date, created_date),
+                    language = $4, ocr_status = 'done', ocr_provider = $5, summary = $6,
+                    page_count = $7, modified_at = now()
+               where id = $8 and owner_id = $9"#,
+        )
+        .bind(crate::limits::clamp_title(&ocr.title))
+        .bind(&ocr.content)
+        .bind(&ocr.created_date)
+        .bind(&ocr.language)
+        .bind(PDFCRAFT_PROVIDER)
+        .bind(&ocr.summary)
+        .bind(page_count)
+        .bind(opts.id)
+        .bind(owner_id)
+        .execute(pool)
+        .await?;
+    } else {
+        sqlx::query(
+            r#"update documents set content = $1, language = $2, ocr_status = 'done', ocr_provider = $3,
+                    summary = $4, page_count = $5, modified_at = now()
+               where id = $6 and owner_id = $7"#,
+        )
+        .bind(&ocr.content)
+        .bind(&ocr.language)
+        .bind(PDFCRAFT_PROVIDER)
+        .bind(&ocr.summary)
+        .bind(page_count)
+        .bind(opts.id)
+        .bind(owner_id)
+        .execute(pool)
+        .await?;
+    }
+    auto_classify(pool, opts.id, &ocr.content, &ocr, owner_id).await?;
+    log_audit(pool, opts.id, "ocr", Some("Lecture PdfCraft")).await?;
+    Ok(serde_json::json!({"ok": true}))
 }
 
 pub async fn re_ocr_document(pool: &PgPool, mut opts: OcrInput, owner_id: i32) -> anyhow::Result<serde_json::Value> {
@@ -1281,12 +1558,41 @@ pub async fn re_ocr_document(pool: &PgPool, mut opts: OcrInput, owner_id: i32) -
             "error": "Fichier source absent — réimportez le document pour relancer l'OCR."
         }));
     };
+    if crate::preview::is_pdf(&mime, &bytes) {
+        let language = load_ocr_language(pool, owner_id).await;
+        if let Some(outcome) = read_pdf_local(&bytes, &language).await {
+            return finish_pdfcraft_reread(
+                pool,
+                &opts,
+                owner_id,
+                outcome,
+                orig.as_deref().unwrap_or("document"),
+            )
+            .await;
+        }
+    }
     let mut jpegs = crate::preview::load_cached_pages(pool, opts.id).await.unwrap_or_default();
     if jpegs.is_empty() {
-        let mime_c = mime.clone();
+        let name = orig.clone().unwrap_or_default();
+        let word = crate::word_files::is_word_mime(&mime)
+            || crate::word_files::classify(&bytes, &name).is_some();
+        let (render_bytes, render_mime) = if word {
+            let Some(pdf) = crate::preview::load_rendition_pdf(pool, opts.id, owner_id)
+                .await
+                .unwrap_or(None)
+            else {
+                return Ok(serde_json::json!({
+                    "ok": false,
+                    "error": "Ouvrez le document dans l'éditeur pour produire l'aperçu PDF avant l'OCR."
+                }));
+            };
+            (pdf, "application/pdf".to_string())
+        } else {
+            (bytes, mime.clone())
+        };
         jpegs = match crate::limits::run_heavy_blocking(
             std::time::Duration::from_secs(crate::preview::RENDER_TIMEOUT_SECS),
-            move || crate::preview::render_all(&bytes, &mime_c),
+            move || crate::preview::render_all(&render_bytes, &render_mime),
         )
         .await
         {
@@ -1342,6 +1648,7 @@ pub async fn re_ocr_document(pool: &PgPool, mut opts: OcrInput, owner_id: i32) -
         &jpegs,
         base_url.as_deref(),
         &ocr_allowlist,
+        owner_id,
     )
     .await
     {

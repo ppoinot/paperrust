@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/layout/app-shell";
 import { PaperlessImportSection } from "@/components/settings/paperless-import-section";
 import { SettingsToc, type SettingsTocItem } from "@/components/settings/settings-toc";
+import { ThemePicker } from "@/components/settings/theme-picker";
 import { PAPERLESS_IMPORT_TOC_ID } from "@/lib/paperless/paperless-import";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -48,11 +49,10 @@ export const Route = createFileRoute("/settings")({ component: Page });
 const SELECTABLE: LlmProvider[] = ["xai", "openai", "anthropic", "selfhosted"];
 
 const SETTINGS_TOC: readonly SettingsTocItem[] = [
-  { id: "settings-ocr", label: "OCR par LLM" },
+  { id: "settings-apparence", label: "Apparence" },
+  { id: "settings-ocr", label: "OCR local" },
   { id: "settings-api-tokens", label: "Tokens API" },
   { id: PAPERLESS_IMPORT_TOC_ID, label: "Import Paperless-ngx" },
-  { id: "settings-edition", label: "Édition" },
-  { id: "settings-archive", label: "Archive" },
   { id: "settings-corbeille", label: "Corbeille" },
 ];
 
@@ -237,19 +237,37 @@ function Page() {
 
   return (
     <AppShell title="Réglages">
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 lg:flex-row lg:items-start lg:gap-10">
+      <div className="flex w-full flex-col gap-4 lg:flex-row lg:items-start lg:gap-10">
         <SettingsToc items={SETTINGS_TOC} />
-        <div className="min-w-0 w-full max-w-xl flex-1 space-y-8 lg:max-w-xl">
+        <div className="min-w-0 w-full flex-1 space-y-8">
         {remote.isError ? (
           <p className="rounded-lg bg-surface px-3 py-2 text-sm text-danger shadow-[var(--shadow-border)]">
             Impossible de charger les réglages : {(remote.error as Error).message}
           </p>
         ) : null}
+        <section
+          id="settings-apparence"
+          className="scroll-mt-24 rounded-xl bg-surface p-5 shadow-[var(--shadow-border)] sm:p-6"
+        >
+          <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border/60 pb-4">
+            <div>
+              <h2 className="font-display text-xl">Apparence</h2>
+              <p className="mt-1 text-sm text-muted">
+                Palette et mode clair / sombre — mémorisés sur cet appareil.
+              </p>
+            </div>
+          </div>
+          <div className="mt-5">
+            <ThemePicker />
+          </div>
+        </section>
         <section id="settings-ocr" className="scroll-mt-24 rounded-xl bg-surface p-5 shadow-[var(--shadow-border)]">
-          <h2 className="font-display text-xl">OCR par LLM</h2>
+          <h2 className="font-display text-xl">OCR local</h2>
           <p className="mt-1 text-sm text-muted">
-            À l&apos;import, Paperrust envoie l&apos;image au modèle choisi pour extraire le texte, le
-            titre, le correspondant et les étiquettes. Chaque compte utilise sa propre clé API.
+            À l&apos;import, le texte est lu en local via PdfCraft (module Rust) — extraction native
+            du PDF, ou OCR Tesseract pour les pages scannées. Le fournisseur ci-dessous ne reçoit
+            que ce texte pour proposer titre, correspondant et étiquettes ; les images ne partent
+            qu&apos;en secours si la lecture locale échoue. Chaque compte garde sa propre clé API.
           </p>
           <div className="mt-4 space-y-3">
             <div>
@@ -271,7 +289,7 @@ function Page() {
                   ? "Clé configurée sur le serveur pour ce fournisseur."
                   : isSelfhosted
                     ? "URL de base requise ; la clé API est optionnelle selon votre serveur."
-                    : "Ajoutez votre clé API ci-dessous pour activer l'OCR avec ce fournisseur."}
+                    : "Ajoutez votre clé API ci-dessous pour proposer la fiche (titre, tags) après la lecture locale."}
               </p>
             </div>
 
@@ -305,22 +323,22 @@ function Page() {
                   Auto-hébergé.
                 </p>
               </div>
-              <ul className="space-y-2">
+              <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
                 {LLM_OAUTH_PROVIDERS.map((provider) => {
                   const available = isLlmOAuthAvailable(provider.id);
                   const conn = oauthByProvider[provider.id];
                   return (
                     <li
                       key={provider.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface/60 px-2.5 py-2"
+                      className="flex flex-col gap-3 rounded-md bg-surface/60 px-3 py-3"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <p className="text-sm text-fg">{provider.title}</p>
-                        <p className="text-xs text-faint">
+                        <p className="mt-0.5 text-xs text-faint">
                           {available
                             ? conn.connected
                               ? `Connecté${conn.label ? ` — ${conn.label}` : ""}`
-                              : "Utiliser votre abonnement pour l'OCR."
+                              : "Utiliser votre abonnement pour proposer la fiche."
                             : OAUTH_SOON_FR}
                         </p>
                       </div>
@@ -329,6 +347,7 @@ function Page() {
                           type="button"
                           variant="outline"
                           size="sm"
+                          className="w-full"
                           onClick={() => disconnectLlmOAuth(provider.id)}
                         >
                           Déconnecter
@@ -338,6 +357,7 @@ function Page() {
                           type="button"
                           variant="outline"
                           size="sm"
+                          className="w-full"
                           disabled={!available}
                           title={available ? undefined : OAUTH_SOON_FR}
                           onClick={() => startLlmOAuthLogin(provider.id)}
@@ -434,10 +454,11 @@ function Page() {
               <span className="font-mono text-xs">Authorization: Token pr_…</span>.
             </li>
             <li>
-              Quickscan (mode Paperless-ngx) — URL de base de cette archive, jeton collé tel quel,
-              envoi{" "}
+              Quickscan (mode Paperless-ngx) — URL de base de cette instance, token collé tel
+              quel ; upload via{" "}
               <span className="font-mono text-xs">POST /api/documents/post_document/</span> (
-              <span className="font-mono text-xs">Authorization: Token pr_…</span>).
+              <span className="font-mono text-xs">Authorization: Token pr_…</span>). Voir{" "}
+              <span className="font-mono text-xs">docs/quickscan-ngx.md</span>.
             </li>
             <li>
               Lecture (bot) — <span className="font-mono text-xs">Authorization: Bearer pr_…</span> sur{" "}
@@ -447,8 +468,8 @@ function Page() {
             </li>
             <li>
               Connecteur MCP — le <span className="font-mono text-xs">pr_…</span> reste sur le
-              serveur. Le connecteur reçoit une autre clé. Ce jeton peut lire, étiqueter et voir les journaux.
-              Il ne peut ni déposer ni supprimer.
+              serveur. Le connecteur reçoit une autre clé. Ce jeton peut lire, étiqueter, gérer les
+              dossiers et voir les journaux. Il ne supprime pas de documents.
             </li>
           </ul>
           <div className="mt-4 flex flex-wrap items-end gap-2">
@@ -552,25 +573,6 @@ function Page() {
           </ul>
         </section>
         <PaperlessImportSection />
-        <section
-          id="settings-edition"
-          className="scroll-mt-24 rounded-xl bg-surface p-5 shadow-[var(--shadow-border)]"
-        >
-          <h2 className="font-display text-xl">Édition</h2>
-          <p className="mt-1 text-sm text-muted">
-            Les PDF s’ouvrent dans PdfCraft, les documents Word dans WordCraft. Les deux sont servis
-            avec Paperrust et pgrust par Docker Compose. Enregistrer renvoie le fichier dans l’archive.
-          </p>
-        </section>
-        <section id="settings-archive" className="scroll-mt-24 rounded-xl bg-surface p-5 shadow-[var(--shadow-border)]">
-          <h2 className="font-display text-xl">Archive</h2>
-          <ul className="mt-3 space-y-2 text-sm text-muted">
-            <li>ASN séquentiel à partir de 1000</li>
-            <li>Postgres (compatible protocole pgrust / libpq)</li>
-            <li>Consommation : matching any / all / exact / regex / fuzzy / auto + workflows</li>
-          </ul>
-        </section>
-        
           <section id="settings-corbeille" className="scroll-mt-24 space-y-2 rounded-xl bg-surface p-4 shadow-[var(--shadow-border)]">
             <h2 className="font-display text-lg">Corbeille</h2>
             <p className="text-sm text-muted">

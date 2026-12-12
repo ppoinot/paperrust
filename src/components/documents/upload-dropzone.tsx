@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Upload } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { FileText, Loader2, Upload } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { fetchSettings, findDuplicateBySha256, uploadDocument } from "@/lib/paperless/actions";
@@ -19,7 +19,7 @@ import {
   MAX_UPLOAD_BYTES,
   UPLOAD_TOO_LARGE_FR,
 } from "@/lib/paperless/upload-errors";
-import { clientUploadRefusal, WORD_UPLOAD_ACCEPT, WORD_UPLOAD_REFUSAL } from "@/lib/paperless/wordcraft-edit";
+import { clientUploadRefusal, WORD_UPLOAD_ACCEPT } from "@/lib/paperless/wordcraft-edit";
 import { cn } from "@/lib/utils";
 
 type ConsumeResult = {
@@ -109,9 +109,26 @@ function isSessionError(message: string): boolean {
   return message.toLowerCase().includes("session expirée");
 }
 
-export function UploadDropzone({ compact }: { compact?: boolean }) {
+/** Hash a copy so the original File stays readable for the multipart body. */
+async function hashFile(file: File): Promise<string | null> {
+  try {
+    const copy = file.slice(0, file.size, file.type);
+    return await sha256Hex(await copy.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+export function UploadDropzone({
+  compact,
+  appearance = "default",
+}: {
+  compact?: boolean;
+  appearance?: "default" | "atelier";
+}) {
   const qc = useQueryClient();
   const inputRef = useRef<HTMLInputElement>(null);
+  const inputId = useId();
   const itemsRef = useRef<QueueItem[]>([]);
   const runningRef = useRef(false);
   const burstRef = useRef<Burst>({ imported: 0, duplicates: 0, failed: 0 });
@@ -175,29 +192,24 @@ export function UploadDropzone({ compact }: { compact?: boolean }) {
     }
 
     patch(item.id, { phase: "hashing" });
-    let hex: string;
-    try {
-      hex = await sha256Hex(await item.file.arrayBuffer());
-    } catch (err) {
-      patch(item.id, { phase: "failed", detail: humanizeUploadError(err) });
-      burstRef.current.failed += 1;
-      return "ok";
-    }
-    patch(item.id, { sha256: hex });
+    const hex = await hashFile(item.file);
+    if (hex) patch(item.id, { sha256: hex });
 
-    try {
-      const hit = await findDuplicateBySha256(hex);
-      if (hit?.duplicate) {
-        patch(item.id, { phase: "duplicate" });
-        burstRef.current.duplicates += 1;
-        return "ok";
-      }
-    } catch (err) {
-      const message = humanizeUploadError(err);
-      if (isSessionError(message)) {
-        setInlineError(message);
-        uploadErrorToast(message);
-        return "stop";
+    if (hex) {
+      try {
+        const hit = await findDuplicateBySha256(hex);
+        if (hit?.duplicate) {
+          patch(item.id, { phase: "duplicate" });
+          burstRef.current.duplicates += 1;
+          return "ok";
+        }
+      } catch (err) {
+        const message = humanizeUploadError(err);
+        if (isSessionError(message)) {
+          setInlineError(message);
+          uploadErrorToast(message);
+          return "stop";
+        }
       }
     }
 
@@ -266,10 +278,12 @@ export function UploadDropzone({ compact }: { compact?: boolean }) {
   function take(files: FileList | File[] | null) {
     if (!files || files.length === 0) return;
     const added: QueueItem[] = [];
-    let rejection: string | null = null;
+    let rejected = false;
+    let rejectMessage = UPLOAD_TOO_LARGE_FR;
     for (const file of files) {
       if (file.size > MAX_UPLOAD_BYTES) {
-        rejection = UPLOAD_TOO_LARGE_FR;
+        rejected = true;
+        rejectMessage = UPLOAD_TOO_LARGE_FR;
         added.push({
           id: crypto.randomUUID(),
           file,
@@ -282,7 +296,8 @@ export function UploadDropzone({ compact }: { compact?: boolean }) {
       }
       const refusal = clientUploadRefusal(file);
       if (refusal) {
-        rejection = refusal;
+        rejected = true;
+        rejectMessage = refusal;
         added.push({
           id: crypto.randomUUID(),
           file,
@@ -302,9 +317,9 @@ export function UploadDropzone({ compact }: { compact?: boolean }) {
     }
     itemsRef.current = [...itemsRef.current, ...added];
     publish();
-    if (rejection) {
-      setInlineError(rejection);
-      uploadErrorToast(rejection === UPLOAD_TOO_LARGE_FR ? UPLOAD_TOO_LARGE_FR : WORD_UPLOAD_REFUSAL);
+    if (rejected) {
+      setInlineError(rejectMessage);
+      uploadErrorToast(rejectMessage);
     } else {
       setInlineError(null);
     }
@@ -313,6 +328,93 @@ export function UploadDropzone({ compact }: { compact?: boolean }) {
   }
 
   const waiting = rows.filter((row) => row.phase === "queued").length;
+
+  const fileInput = (
+    <input
+      id={inputId}
+      ref={inputRef}
+      type="file"
+      accept={WORD_UPLOAD_ACCEPT}
+      multiple
+      className="sr-only"
+      onChange={(e) => take(e.target.files)}
+    />
+  );
+
+  const status = (
+    <>
+      {inlineError ? (
+        <p role="alert" className={cn("mt-3 text-sm text-danger", !compact && appearance !== "atelier" && "text-left")}>
+          {inlineError}
+        </p>
+      ) : null}
+      {rows.length > 0 ? (
+        <ul className={cn("mt-3 max-h-64 space-y-1 overflow-y-auto text-left", appearance === "atelier" && "w-full")}>
+          {rows.map((row) => (
+            <li key={row.id} className="flex items-center justify-between gap-2 text-xs">
+              <span className="min-w-0 truncate" title={row.detail ?? row.name}>
+                {row.name}
+                {row.detail ? <span className="text-danger"> — {row.detail}</span> : null}
+              </span>
+              <span className={cn("shrink-0 font-medium", phaseTone(row.phase))}>
+                {phaseLabel(row.phase)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </>
+  );
+
+  if (appearance === "atelier") {
+    return (
+      <div id="dashboard-upload" data-dashboard="upload" className="space-y-3">
+        <div
+          className={cn(
+            "relative flex min-h-[140px] cursor-pointer flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-[var(--atelier-border-strong)] bg-[color-mix(in_oklab,var(--atelier-card)_40%,transparent)] px-6 py-8 text-center transition-colors hover:border-[var(--atelier-accent)] hover:bg-[color-mix(in_oklab,var(--atelier-card)_70%,transparent)]",
+            drag && "border-[var(--atelier-accent)] bg-[color-mix(in_oklab,var(--atelier-card)_70%,transparent)]",
+            inlineError && "border-danger",
+          )}
+        >
+          <input
+            ref={inputRef}
+            type="file"
+            accept={WORD_UPLOAD_ACCEPT}
+            multiple
+            aria-label="Déposer des documents"
+            className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+            onChange={(e) => take(e.target.files)}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDrag(true);
+            }}
+            onDragLeave={() => setDrag(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDrag(false);
+              take(e.dataTransfer.files);
+            }}
+          />
+          <span className="pointer-events-none flex flex-col items-center gap-2.5">
+            {busy ? (
+              <Loader2 className="size-8 animate-spin text-[var(--atelier-fg)]" strokeWidth={1.25} />
+            ) : (
+              <FileText className="size-8 text-[var(--atelier-fg)]" strokeWidth={1.25} />
+            )}
+            <p className="font-display text-xl text-[var(--atelier-fg)]">
+              {busy ? "Import en cours" : "Déposez vos documents"}
+            </p>
+            <p className="text-sm text-[var(--atelier-muted)]">
+              {busy
+                ? `Vous pouvez en ajouter d'autres.${waiting > 0 ? ` ${waiting} en attente.` : ""}`
+                : "PDF, JPEG, PNG, Word — touchez pour choisir"}
+            </p>
+          </span>
+        </div>
+        {status}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -333,14 +435,7 @@ export function UploadDropzone({ compact }: { compact?: boolean }) {
         compact ? "p-3" : "p-6",
       )}
     >
-      <input
-        ref={inputRef}
-        type="file"
-        accept={WORD_UPLOAD_ACCEPT}
-        multiple
-        className="hidden"
-        onChange={(e) => take(e.target.files)}
-      />
+      {fileInput}
       <div className={cn("flex items-center gap-3", !compact && "flex-col text-center")}>
         <div className="flex size-10 items-center justify-center rounded-lg bg-surface-2 text-primary">
           {busy ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}
@@ -352,7 +447,7 @@ export function UploadDropzone({ compact }: { compact?: boolean }) {
           <p className="text-xs text-muted">
             {busy
               ? `Vous pouvez ajouter d'autres fichiers.${waiting > 0 ? ` ${waiting} en attente.` : ""}`
-              : `PDF, Word, JPEG, PNG — ${hint}`}
+              : `PDF, JPEG, PNG, Word — ${hint}`}
             {!busy && hasKey ? (
               <span className="ml-1 text-emerald-700 dark:text-emerald-300">
                 · Clé {providerLabel(llm.provider)} configurée
@@ -368,26 +463,7 @@ export function UploadDropzone({ compact }: { compact?: boolean }) {
           {busy ? "Ajouter" : "Importer"}
         </Button>
       </div>
-      {inlineError ? (
-        <p role="alert" className={cn("mt-3 text-sm text-danger", !compact && "text-left")}>
-          {inlineError}
-        </p>
-      ) : null}
-      {rows.length > 0 ? (
-        <ul className={cn("mt-3 max-h-64 space-y-1 overflow-y-auto", compact ? "" : "text-left")}>
-          {rows.map((row) => (
-            <li key={row.id} className="flex items-center justify-between gap-2 text-xs">
-              <span className="min-w-0 truncate" title={row.detail ?? row.name}>
-                {row.name}
-                {row.detail ? <span className="text-danger"> — {row.detail}</span> : null}
-              </span>
-              <span className={cn("shrink-0 font-medium", phaseTone(row.phase))}>
-                {phaseLabel(row.phase)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      {status}
     </div>
   );
 }

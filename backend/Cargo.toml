@@ -6,6 +6,7 @@ license = "AGPL-3.0-or-later"
 
 [dependencies]
 anyhow = "1.0.104"
+argon2 = "0.5"
 axum = { version = "0.8.9", features = ["multipart"] }
 base64 = "0.23"
 chrono = { version = "0.4.45", features = ["serde"] }
@@ -21,6 +22,10 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "registry"]
 uuid = { version = "1.26.0", features = ["v4"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "tiff", "webp"] }
 pdfium-render = "0.8"
+# PdfCraft 0.21.0, locked by the tag. Its patched PDF crates are under third_party/.
+pdfcraft-engine = { git = "https://github.com/storytold/pdfcraft", tag = "v0.21.0" }
+pdfcraft-ocr = { git = "https://github.com/storytold/pdfcraft", tag = "v0.21.0" }
+pdfcraft-render = { git = "https://github.com/storytold/pdfcraft", tag = "v0.21.0" }
 sha2 = "0.10"
 rand = "0.10"
 aes-gcm = "0.10"
@@ -31,3 +36,16 @@ jsonwebtoken = { version = "10.3", default-features = true, features = ["rust_cr
 rsa = { version = "0.9.10", features = ["pem", "std"] }
 # rsa 0.9 still uses rand_core 0.6. Production code uses rand 0.10.
 rand08 = { package = "rand", version = "0.8.8" }
+# Test bodies for the download cap. Already in the lock via axum.
+http-body = "=1.1.0"
+
+# PdfCraft's own build patches these crates. A git dependency does not carry
+# that patch, and the crates.io releases do not have the functions 0.21.0 calls.
+[patch.crates-io]
+hayro = { path = "third_party/pdfcraft-v0.21.0/vendor/hayro" }
+hayro-syntax = { path = "third_party/pdfcraft-v0.21.0/vendor/hayro-syntax" }
+hayro-interpret = { path = "third_party/pdfcraft-v0.21.0/vendor/hayro-interpret" }
+hayro-jbig2 = { path = "third_party/pdfcraft-v0.21.0/vendor/hayro-jbig2" }
+lopdf = { path = "third_party/pdfcraft-v0.21.0/vendor/lopdf" }
+vello_common = { path = "third_party/pdfcraft-v0.21.0/vendor/vello_common" }
+vello_cpu = { path = "third_party/pdfcraft-v0.21.0/vendor/vello_cpu" }
