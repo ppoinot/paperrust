@@ -2985,7 +2985,7 @@ dependencies = [
  "rsa 0.9.10",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "sqlx",
  "tokio",
  "tower-http",
