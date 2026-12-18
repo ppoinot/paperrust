@@ -23,7 +23,7 @@ uuid = { version = "1.26.0", features = ["v4"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "tiff", "webp"] }
 pdfium-render = "0.8"
 # PdfCraft 0.21.0, locked by the tag. Its patched PDF crates are under third_party/.
-pdfcraft-engine = { git = "https://github.com/storytold/pdfcraft", tag = "v0.21.0" }
+pdfcraft-engine = { git = "https://github.com/storytold/pdfcraft", tag = "v0.23.2" }
 pdfcraft-ocr = { git = "https://github.com/storytold/pdfcraft", tag = "v0.21.0" }
 pdfcraft-render = { git = "https://github.com/storytold/pdfcraft", tag = "v0.21.0" }
 sha2 = "0.10"
